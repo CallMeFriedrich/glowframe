@@ -594,10 +594,8 @@ mod tests {
                         }
                         3 => {
                             let (topic, payload) = parse_publish(&body).unwrap();
-                            let _ = seen_tx.send(format!(
-                                "{topic}={}",
-                                String::from_utf8_lossy(&payload)
-                            ));
+                            let _ = seen_tx
+                                .send(format!("{topic}={}", String::from_utf8_lossy(&payload)));
                         }
                         _ => {}
                     }
@@ -630,7 +628,10 @@ mod tests {
         while let Ok(m) = seen_rx.recv_timeout(Duration::from_millis(500)) {
             seen.push(m);
         }
-        assert!(seen.iter().any(|m| m.starts_with("homeassistant/select/glowframe_abcd/style/config=")));
+        assert!(
+            seen.iter()
+                .any(|m| m.starts_with("homeassistant/select/glowframe_abcd/style/config="))
+        );
         assert!(seen.contains(&"glowframe/abcd/availability=online".to_string()));
         assert!(seen.contains(&"glowframe/abcd/style=A".to_string()));
         assert!(seen.contains(&"glowframe/abcd/show=ON".to_string()));
