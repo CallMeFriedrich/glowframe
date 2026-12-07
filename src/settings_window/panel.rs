@@ -29,6 +29,18 @@ pub struct PanelInfo<'a> {
     pub update: &'a UpdateView,
     /// Problem with the picked background image, already localized.
     pub image_note: Option<&'a str>,
+    pub remote: &'a RemoteView,
+}
+
+/// Remote control state for the settings (SPEC §6.6 v1.9).
+#[derive(Debug, Clone, Default)]
+pub struct RemoteView {
+    /// Phone link while the server runs (shown as QR code).
+    pub url: Option<String>,
+    pub web_error: Option<String>,
+    pub mqtt: Option<crate::remote::mqtt::MqttStatus>,
+    /// A password is stored (DPAPI).
+    pub password_saved: bool,
 }
 
 /// Update state shown in the settings (SPEC §6.5 v1.5).
@@ -53,6 +65,10 @@ pub enum PanelEvent {
     CheckUpdates,
     InstallUpdate,
     PickBackground,
+    /// New secret for the phone link (old links stop working).
+    NewWebToken,
+    /// New MQTT password to protect and store.
+    MqttPassword(String),
 }
 
 pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec<PanelEvent> {
@@ -362,6 +378,42 @@ pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec
             section(ui, i18n.t("settings.cover"), |ui| {
                 ui.checkbox(&mut s.hd_cover, i18n.t("settings.hd_cover"));
             });
+
+            section(ui, i18n.t("settings.auto_title"), |ui| {
+                ui.checkbox(&mut s.auto.enabled, i18n.t("settings.auto_enabled"));
+                ui.add_enabled_ui(s.auto.enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(i18n.t("settings.auto_styles"));
+                        for (style, key) in [
+                            (LyricsStyle::Classic, "settings.style_classic"),
+                            (LyricsStyle::Messages, "settings.style_messages"),
+                            (LyricsStyle::Constellation, "settings.style_constellation"),
+                            (
+                                LyricsStyle::ConstellationV2,
+                                "settings.style_constellation2",
+                            ),
+                            (LyricsStyle::Code, "settings.style_code"),
+                            (LyricsStyle::OneWord, "settings.style_word"),
+                        ] {
+                            let mut on = s.auto.styles.contains(&style);
+                            if ui.checkbox(&mut on, i18n.t(key)).changed() {
+                                if on {
+                                    s.auto.styles.push(style);
+                                    s.auto.styles.sort_by_key(|x| {
+                                        LyricsStyle::ALL.iter().position(|y| y == x)
+                                    });
+                                } else {
+                                    s.auto.styles.retain(|x| *x != style);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+
+            section(ui, i18n.t("settings.remote"), |ui| {
+                remote_section(ui, s, i18n, info.remote, &mut events);
+            });
         });
     events
 }
@@ -396,6 +448,139 @@ fn record_keys(ui: &mut Ui, events: &mut Vec<PanelEvent>) {
             events.push(e);
         }
     });
+}
+
+/// Phone page with QR code and Home Assistant via MQTT (SPEC §6.6 v1.9).
+fn remote_section(
+    ui: &mut Ui,
+    s: &mut Settings,
+    i18n: &I18n,
+    view: &RemoteView,
+    events: &mut Vec<PanelEvent>,
+) {
+    let r = &mut s.remote;
+    ui.checkbox(&mut r.web_enabled, i18n.t("settings.web_enabled"));
+    if r.web_enabled {
+        ui.indent("web", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(i18n.t("settings.web_port"));
+                ui.add(egui::DragValue::new(&mut r.web_port).range(1024..=65535));
+            });
+            if let Some(e) = &view.web_error {
+                ui.label(RichText::new(i18n.tf("settings.web_error", &[("error", e)])).color(WARN));
+            }
+            match &view.url {
+                Some(url) => {
+                    ui.label(i18n.t("settings.web_scan"));
+                    qr(ui, url);
+                    ui.add(
+                        egui::Label::new(RichText::new(url).monospace().small()).selectable(true),
+                    );
+                    if ui.button(i18n.t("settings.web_new_token")).clicked() {
+                        events.push(PanelEvent::NewWebToken);
+                    }
+                }
+                None if view.web_error.is_none() => {
+                    ui.label(RichText::new(i18n.t("settings.web_no_ip")).color(WARN));
+                }
+                None => {}
+            }
+            ui.label(
+                RichText::new(i18n.t("settings.web_firewall"))
+                    .small()
+                    .color(MUTED),
+            );
+        });
+    }
+    ui.add_space(8.0);
+    ui.checkbox(&mut r.mqtt_enabled, i18n.t("settings.mqtt_enabled"));
+    if r.mqtt_enabled {
+        ui.indent("mqtt", |ui| {
+            grid(ui, "mqtt_grid", |ui| {
+                ui.label(i18n.t("settings.mqtt_host"));
+                ui.add(egui::TextEdit::singleline(&mut r.mqtt_host).hint_text("192.168.1.10"));
+                ui.end_row();
+                ui.label(i18n.t("settings.mqtt_port"));
+                ui.add(egui::DragValue::new(&mut r.mqtt_port).range(1..=65535));
+                ui.end_row();
+                ui.label(i18n.t("settings.mqtt_user"));
+                ui.text_edit_singleline(&mut r.mqtt_user);
+                ui.end_row();
+                ui.label(i18n.t("settings.mqtt_password"));
+                ui.horizontal(|ui| {
+                    // Typed text stays in egui memory until "save".
+                    let id = egui::Id::unique("mqtt_pw_input");
+                    let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+                    let hint = if view.password_saved {
+                        i18n.t("settings.mqtt_pw_saved")
+                    } else {
+                        ""
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .password(true)
+                            .hint_text(hint),
+                    );
+                    if ui
+                        .add_enabled(
+                            !text.is_empty(),
+                            egui::Button::new(i18n.t("settings.mqtt_save_pw")),
+                        )
+                        .clicked()
+                    {
+                        events.push(PanelEvent::MqttPassword(std::mem::take(&mut text)));
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                });
+                ui.end_row();
+            });
+            if let Some(st) = &view.mqtt {
+                use crate::remote::mqtt::MqttStatus;
+                let (text, color) = match st {
+                    MqttStatus::Connecting => {
+                        (i18n.t("settings.mqtt_connecting").to_string(), MUTED)
+                    }
+                    MqttStatus::Connected => {
+                        (i18n.t("settings.mqtt_connected").to_string(), ACCENT)
+                    }
+                    MqttStatus::Failed(e) => {
+                        (i18n.tf("settings.mqtt_failed", &[("error", e)]), WARN)
+                    }
+                };
+                ui.label(RichText::new(text).color(color));
+                // Keep the status line current.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+}
+
+/// QR code of `text`, drawn with dark modules on white (quiet zone 2).
+fn qr(ui: &mut Ui, text: &str) {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
+        return;
+    };
+    let n = code.width();
+    let quiet = 2;
+    let cell = 5.0;
+    let size = (n + 2 * quiet) as f32 * cell;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0, Color32::WHITE);
+    for y in 0..n {
+        for x in 0..n {
+            if code[(x, y)] == qrcode::Color::Dark {
+                let min =
+                    rect.min + egui::vec2((x + quiet) as f32 * cell, (y + quiet) as f32 * cell);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(min, egui::vec2(cell, cell)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
 }
 
 /// Version, "check for updates" and install button (SPEC §6.5 v1.5).

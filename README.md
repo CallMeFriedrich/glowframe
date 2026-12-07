@@ -38,6 +38,12 @@ beat, with a player view, a large cover view and line-synced lyrics.
 - **Backgrounds:** black, your Windows wallpaper, your own image (at least
   2560×1440) or real transparency, with adjustable dimming; optionally keep the
   taskbar visible.
+- **Auto mode:** every new song gets another lyrics style, picked at random
+  from the styles you tick in the settings.
+- **Remote control:** switch the lyrics style, start/stop the show and the
+  auto mode from your phone (a small page in your Wi-Fi, opened via a QR code
+  in the settings) or from Home Assistant (MQTT with auto-discovery). Both are
+  off by default.
 - **Updates and autostart:** check for and install new versions from the
   settings (also checked quietly at startup); optional start with Windows.
 - **Cover view:** after a few seconds without mouse movement the cover is shown
@@ -134,6 +140,8 @@ the fullscreen mode is running, and are saved automatically.
 | Frame | Brightness, width, rotation speed, beat reaction (0 % turns the beat off), color mode (cover colors or a fixed palette: Neon Pink, Ocean, Sunset, Mono, custom colors) |
 | Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |
 | Cover | Load HD covers |
+| Auto mode | On/off, which styles it picks from |
+| Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI) |
 
 ## Privacy
 
@@ -156,6 +164,11 @@ the fullscreen mode is running, and are saved automatically.
 | Settings | `%APPDATA%\Glowframe\settings.json` | next to `Glowframe.exe` |
 | Cache (covers, lyrics) | `%LOCALAPPDATA%\Glowframe\cache` | `cache\` next to the exe |
 | Logs (last 3 days) | `%LOCALAPPDATA%\Glowframe\logs` | `logs\` next to the exe |
+
+- Remote control is off by default. When turned on, the phone page is only
+  reachable in your local network and only with the secret key in its link;
+  Windows asks once for a firewall permission (allow it for private
+  networks). MQTT talks only to the broker you enter.
 
 ## Uninstalling
 

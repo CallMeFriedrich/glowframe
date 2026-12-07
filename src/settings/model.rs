@@ -145,6 +145,62 @@ impl LyricsStyle {
     }
 }
 
+/// Auto mode (SPEC §6.7): a new random lyrics style for every song.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSettings {
+    pub enabled: bool,
+    /// Styles the auto mode picks from.
+    pub styles: Vec<LyricsStyle>,
+}
+
+impl Default for AutoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            // The flashing one-word style only on request.
+            styles: LyricsStyle::ALL
+                .into_iter()
+                .filter(|s| *s != LyricsStyle::OneWord)
+                .collect(),
+        }
+    }
+}
+
+/// Remote control (SPEC §6.6): phone page and Home Assistant via MQTT.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteSettings {
+    pub web_enabled: bool,
+    pub web_port: u16,
+    /// Secret in the phone link (hex); created when first enabled.
+    pub web_token: String,
+    pub mqtt_enabled: bool,
+    pub mqtt_host: String,
+    pub mqtt_port: u16,
+    pub mqtt_user: String,
+    /// DPAPI-protected password (hex), see `remote::secret`.
+    pub mqtt_password: String,
+    /// Random id of this installation in Home Assistant.
+    pub device_id: String,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            web_enabled: false,
+            web_port: 8765,
+            web_token: String::new(),
+            mqtt_enabled: false,
+            mqtt_host: String::new(),
+            mqtt_port: 1883,
+            mqtt_user: String::new(),
+            mqtt_password: String::new(),
+            device_id: String::new(),
+        }
+    }
+}
+
 /// Colors of the one-word view (SPEC §5.4f), cycled with Tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -261,6 +317,10 @@ pub struct Settings {
     pub background: BackgroundSettings,
     pub frame: FrameSettings,
     pub lyrics: LyricsSettings,
+    /// Auto mode (SPEC §6.7 v1.9).
+    pub auto: AutoSettings,
+    /// Phone and Home Assistant control (SPEC §6.6 v1.9).
+    pub remote: RemoteSettings,
     pub hd_cover: bool,
 }
 
@@ -277,6 +337,8 @@ impl Default for Settings {
             background: BackgroundSettings::default(),
             frame: FrameSettings::default(),
             lyrics: LyricsSettings::default(),
+            auto: AutoSettings::default(),
+            remote: RemoteSettings::default(),
             hd_cover: true,
         }
     }
@@ -302,6 +364,13 @@ impl Settings {
         }
         self.lyrics.offset_ms = self.lyrics.offset_ms.clamp(-2000, 2000);
         self.lyrics.chain_words = self.lyrics.chain_words.clamp(5, 40);
+        self.auto.styles.dedup();
+        if self.remote.web_port < 1024 {
+            self.remote.web_port = RemoteSettings::default().web_port;
+        }
+        if self.remote.mqtt_port == 0 {
+            self.remote.mqtt_port = RemoteSettings::default().mqtt_port;
+        }
         // v0.1.9 stored the own pair as a bool.
         if std::mem::take(&mut self.lyrics.word_custom) {
             self.lyrics.word_colors = WordColorMode::Custom;

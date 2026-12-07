@@ -14,7 +14,16 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId, WindowLevel};
 
 pub use hotkey_rec::RecordError;
-pub use panel::{MonitorInfo, PanelEvent, UpdateView};
+pub use panel::{MonitorInfo, PanelEvent, RemoteView, UpdateView};
+
+/// App state the settings window shows (read only).
+pub struct Shown<'a> {
+    pub monitors: &'a [MonitorInfo],
+    pub hotkey_error: Option<&'a str>,
+    pub update: &'a UpdateView,
+    pub image_note: Option<&'a str>,
+    pub remote: &'a RemoteView,
+}
 
 use crate::i18n::I18n;
 use crate::settings::Settings;
@@ -112,20 +121,18 @@ impl SettingsWindow {
         &mut self,
         settings: &mut Settings,
         i18n: &I18n,
-        monitors: &[MonitorInfo],
-        hotkey_error: Option<&str>,
-        update: &UpdateView,
-        image_note: Option<&str>,
+        shown: &Shown<'_>,
     ) -> Vec<PanelEvent> {
         self.repaint_at = None;
         let raw = self.state.take_egui_input(&self.gl.window);
         let info = panel::PanelInfo {
-            monitors,
-            hotkey_error,
+            monitors: shown.monitors,
+            hotkey_error: shown.hotkey_error,
             recording: self.recording,
             record_error: self.record_error,
-            update,
-            image_note,
+            update: shown.update,
+            image_note: shown.image_note,
+            remote: shown.remote,
         };
         let mut events = Vec::new();
         let mut full = self.ctx.run_ui(raw, |ui| {

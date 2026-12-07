@@ -299,6 +299,26 @@ Abwechslung für Songs **ohne Lyrics** (keine gefunden, Werbung oder Lyrics ausg
   - **Portable Version:** `…-portable.zip` herunterladen und prüfen, die neue Exe neben die alte entpacken, die laufende Exe umbenennen (`.old`), neue an ihre Stelle setzen, neu starten; `.old` wird beim nächsten Start gelöscht.
   - Ohne passenden Digest oder bei Fehlern wird nichts installiert, Fehler werden angezeigt und geloggt.
 
+### 6.6 Fernsteuerung (v1.9)
+Beide Wege sind einzeln in den Einstellungen ein- und ausschaltbar, **Standard aus**.
+
+**Handy im WLAN:**
+- Glowframe stellt im lokalen Netz eine kleine Steuerseite bereit (eigener HTTP-Server auf `std::net`, Port einstellbar, Standard 8765). Keine App nötig; die Seite lässt sich auf den Homescreen legen.
+- Zugang über einen zufälligen Schlüssel im Link (`?t=…`); ohne gültigen Schlüssel antwortet der Server nur mit 403. Der Schlüssel lässt sich in den Einstellungen neu erzeugen (alte Links werden ungültig).
+- Der Link wird im Einstellungsfenster als **QR-Code** angezeigt (nie während der Show), dazu die Adresse zum Abtippen.
+- Bedienung: Lyrics-Stil 1–6, Show starten/beenden, Automodus an/aus; der aktuelle Zustand wird angezeigt (Abfrage alle 2 s).
+- Beim ersten Einschalten fragt Windows nach einer Firewall-Freigabe; sie muss für private Netzwerke erteilt werden.
+
+**Home Assistant (MQTT):**
+- Glowframe verbindet sich mit dem MQTT-Broker (Adresse, Port, Benutzer, Passwort in den Einstellungen; das Passwort wird mit Windows-DPAPI verschlüsselt gespeichert) und meldet sich per **MQTT Discovery** als Gerät „Glowframe“ mit: Auswahl **Lyrics-Stil**, Schalter **Show**, Schalter **Automodus**, jeweils mit aktuellem Zustand und Verfügbarkeit (Last Will).
+- Eigene minimale MQTT-3.1.1-Implementierung (QoS 0, Keepalive, automatischer Neuaufbau mit wachsender Wartezeit). Der Verbindungsstatus steht im Einstellungsfenster.
+
+### 6.7 Automodus (v1.9)
+- Ein- und ausschaltbar in den Einstellungen (Standard aus), auch per Handy/Home Assistant.
+- Bei **jedem neuen Song** wird zufällig ein anderer Lyrics-Stil als der aktuelle gewählt, nie mitten im Song.
+- Welche Stile vorkommen, ist pro Stil ankreuzbar; Standard: alle außer „Ein Wort“. Songs ohne Lyrics zeigen wie bisher Cover bzw. Schallplatte.
+- Ein manueller Wechsel (Taste, Einstellungen, Handy) gilt bis zum nächsten Song; der Automodus bleibt an.
+
 ## 7. Einstellungen
 
 **Fenster:** normales Fenster außerhalb des Vollbilds, im gleichen dunklen Stil. Rechts oben ein Sprachumschalter **DE | EN**, der sofort wirkt.
@@ -330,6 +350,9 @@ Abwechslung für Songs **ohne Lyrics** (keine gefunden, Werbung oder Lyrics ausg
 | Lyrics | Stil (v1.3/v1.5, auch per Zifferntaste 1–9) | Klassisch / Nachrichten / Sternbild / Sternbild V2 / Code / Ein Wort | Klassisch |
 | Lyrics (erweitert) | Versatz | −2000 … +2000 ms | 0 |
 | Cover | HD-Cover laden | an/aus | an |
+| Automodus (v1.9) | Automodus / Stile | an/aus; Häkchen pro Stil | aus; alle außer „Ein Wort“ |
+| Fernsteuerung (v1.9) | Handy im WLAN | an/aus, Port, QR-Code, „Neuer Schlüssel“ | aus, 8765 |
+| Fernsteuerung (v1.9) | Home Assistant (MQTT) | an/aus, Broker, Port, Benutzer, Passwort, Status | aus, Port 1883 |
 
 **Speicherorte:**
 - **Settings:** `%APPDATA%\Glowframe\settings.json`

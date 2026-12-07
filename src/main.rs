@@ -16,6 +16,7 @@ mod logging;
 mod lyrics;
 mod media;
 mod net;
+mod remote;
 mod render;
 mod settings;
 mod settings_window;

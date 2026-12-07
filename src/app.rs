@@ -26,6 +26,9 @@ use crate::lyrics::lrc::{self, LineState};
 use crate::lyrics::{LyricsTracker, state_at};
 use crate::media::{Command, MediaService, MediaSnapshot, Playback, RepeatMode, Session};
 use crate::net::{NetJob, NetResult, NetWorker};
+use crate::remote::mqtt::{MqttClient, MqttConfig};
+use crate::remote::web::WebServer;
+use crate::remote::{RemoteCommand, RemoteState, SharedState};
 use crate::render::capture::DesktopCapture;
 use crate::render::ui::{
     BubbleKind, ButtonView, ChatBubble, ChatView, CoverLyricsView, LyricsView, TrackView, UiModel,
@@ -38,6 +41,7 @@ use crate::settings::model::{Rgb, WordColorMode};
 use crate::settings::paths::Paths;
 use crate::settings::store;
 use crate::settings::{MonitorMode, Settings};
+use crate::settings_window::RemoteView;
 use crate::settings_window::UpdateView;
 use crate::settings_window::{MonitorInfo, PanelEvent, SettingsWindow};
 use crate::tray::{MenuAction, Tray};
@@ -109,6 +113,18 @@ fn fmt_time(d: Duration) -> String {
     format!("{}:{:02}.{}", s / 60, s % 60, d.subsec_millis() / 100)
 }
 
+/// Locale key of a lyrics style's name (with its number).
+fn style_label_key(s: LyricsStyle) -> &'static str {
+    match s {
+        LyricsStyle::Classic => "settings.style_classic",
+        LyricsStyle::Messages => "settings.style_messages",
+        LyricsStyle::Constellation => "settings.style_constellation",
+        LyricsStyle::ConstellationV2 => "settings.style_constellation2",
+        LyricsStyle::Code => "settings.style_code",
+        LyricsStyle::OneWord => "settings.style_word",
+    }
+}
+
 fn hash_of(v: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     v.hash(&mut h);
@@ -149,6 +165,8 @@ pub enum UserEvent {
     },
     /// Custom background import finished (file name in the data folder).
     BackgroundImported(Result<String, ImportError>),
+    /// Command from the phone page or Home Assistant (SPEC §6.6).
+    Remote(RemoteCommand),
 }
 
 /// What the background shows; a change reloads the image.
@@ -388,6 +406,11 @@ pub struct App {
     update: UpdateView,
     release: Option<Release>,
     update_check_due: Option<Instant>,
+    /// Remote control (SPEC §6.6): state for the remotes and the servers.
+    remote_state: SharedState,
+    web: Option<WebServer>,
+    web_error: Option<String>,
+    mqtt: Option<MqttClient>,
     monitors: Option<MonitorSignature>,
     next_monitor_check: Instant,
     /// Time of the last rendered frame (render watchdog).
@@ -450,6 +473,10 @@ impl App {
             update: UpdateView::Idle,
             release: None,
             update_check_due: Some(now + UPDATE_CHECK_DELAY),
+            remote_state: SharedState::default(),
+            web: None,
+            web_error: None,
+            mqtt: None,
             monitors: None,
             next_monitor_check: now,
             last_frame: now,
@@ -499,6 +526,9 @@ impl App {
                 let _ = proxy.send_event(UserEvent::Media(Box::new(snapshot)));
             }));
         }
+
+        self.restart_web();
+        self.restart_mqtt();
 
         // A manual start opens the show; autostart and update restarts
         // pass --tray and stay quiet (SPEC §4 v1.7).
@@ -752,14 +782,15 @@ impl App {
                     return;
                 };
                 let before = self.settings.clone();
-                let events = sw.render(
-                    &mut self.settings,
-                    &self.i18n,
-                    &self.settings_monitors,
-                    self.hotkey_error.as_deref(),
-                    &self.update,
-                    self.image_note.as_deref(),
-                );
+                let remote = self.remote_view();
+                let shown = crate::settings_window::Shown {
+                    monitors: &self.settings_monitors,
+                    hotkey_error: self.hotkey_error.as_deref(),
+                    update: &self.update,
+                    image_note: self.image_note.as_deref(),
+                    remote: &remote,
+                };
+                let events = sw.render(&mut self.settings, &self.i18n, &shown);
                 for e in events {
                     self.on_panel_event(&mut sw, e);
                 }
@@ -789,6 +820,21 @@ impl App {
             PanelEvent::CheckUpdates => self.start_update_check(false),
             PanelEvent::InstallUpdate => self.start_update_install(),
             PanelEvent::PickBackground => self.pick_background(),
+            PanelEvent::NewWebToken => {
+                if let Some(t) = crate::remote::secret::random_hex(16) {
+                    self.settings.remote.web_token = t;
+                    self.save_due = Some(Instant::now() + SAVE_DELAY);
+                    self.restart_web();
+                }
+            }
+            PanelEvent::MqttPassword(pw) => match crate::remote::secret::protect(&pw) {
+                Some(enc) => {
+                    self.settings.remote.mqtt_password = enc;
+                    self.save_due = Some(Instant::now() + SAVE_DELAY);
+                    self.restart_mqtt();
+                }
+                None => tracing::warn!("could not protect the MQTT password"),
+            },
             PanelEvent::CancelRecording => {
                 self.register_hotkey();
                 sw.set_recording(false, None);
@@ -817,6 +863,17 @@ impl App {
     fn apply_settings(&mut self, old: &Settings, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let new = self.settings.clone();
+        // Remote control (SPEC §6.6): restart what changed.
+        let (r, o) = (&new.remote, &old.remote);
+        if (r.web_enabled, r.web_port) != (o.web_enabled, o.web_port) {
+            self.restart_web();
+        }
+        if (r.mqtt_enabled, &r.mqtt_host, r.mqtt_port, &r.mqtt_user)
+            != (o.mqtt_enabled, &o.mqtt_host, o.mqtt_port, &o.mqtt_user)
+            || new.language != old.language
+        {
+            self.restart_mqtt();
+        }
         if new.language != old.language {
             self.i18n.set_language(i18n::resolve_language(new.language));
             if let Some(t) = &self.tray {
@@ -1126,6 +1183,7 @@ impl App {
             let album_key = (!s.album.trim().is_empty() && !s.artist.trim().is_empty())
                 .then(|| hash_of(hd::cache_name(&s.artist, &s.album)));
             tracing::info!(title = %s.display_title(), artist = %s.artist, "track change");
+            self.auto_pick_style(&key);
             self.previous = self.current.take();
             self.current = Some(TrackDisplay {
                 key,
@@ -1923,6 +1981,167 @@ impl App {
         }
     }
 
+    /// Auto mode (SPEC §6.7): a different random style for a new song.
+    /// The pick is not saved; the user's own choice stays in the file.
+    fn auto_pick_style(&mut self, key: &(String, String, String)) {
+        let a = &self.settings.auto;
+        if !a.enabled {
+            return;
+        }
+        let random = hash_of((key, SystemTime::now()));
+        if let Some(style) =
+            crate::ui::auto::pick_style(self.settings.lyrics.style, &a.styles, random)
+        {
+            tracing::info!(?style, "auto mode style");
+            self.settings.lyrics.style = style;
+            if let Some(sw) = &self.settings_window {
+                sw.request_redraw();
+            }
+        }
+    }
+
+    /// A command from the phone page or Home Assistant.
+    fn on_remote(&mut self, event_loop: &ActiveEventLoop, cmd: RemoteCommand) {
+        tracing::info!(?cmd, "remote command");
+        match cmd {
+            RemoteCommand::Style(s) => self.select_lyrics_style(s),
+            RemoteCommand::Show(true) => self.activate(event_loop),
+            RemoteCommand::Show(false) => self.deactivate(),
+            RemoteCommand::ToggleShow => self.toggle(event_loop),
+            RemoteCommand::Auto(on) => {
+                if self.settings.auto.enabled != on {
+                    self.settings.auto.enabled = on;
+                    self.save_due = Some(Instant::now() + SAVE_DELAY);
+                    if let Some(sw) = &self.settings_window {
+                        sw.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps the remotes' state current (only while a remote runs).
+    fn sync_remote(&mut self) {
+        if self.web.is_some() || self.mqtt.is_some() {
+            self.fill_remote_state();
+        }
+    }
+
+    /// What the remotes report; written only when something changed.
+    fn fill_remote_state(&mut self) {
+        let t = |k: &str| self.i18n.t(k).to_string();
+        let track = self
+            .current
+            .as_ref()
+            .filter(|_| self.media.session.is_some());
+        let next = RemoteState {
+            style: self.settings.lyrics.style,
+            show: self.mode == Mode::Active,
+            auto: self.settings.auto.enabled,
+            title: track.map_or(String::new(), |c| c.title.clone()),
+            artist: track.map_or(String::new(), |c| c.artist.clone()),
+            style_names: LyricsStyle::ALL
+                .iter()
+                .map(|s| t(style_label_key(*s)))
+                .collect(),
+            label_show: t("remote.show"),
+            label_auto: t("remote.auto"),
+            label_style: t("remote.style"),
+            label_nothing: t("remote.nothing"),
+        };
+        let mut g = match self.remote_state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if *g != next {
+            *g = next;
+        }
+    }
+
+    /// Starts or stops the phone page server to match the settings.
+    fn restart_web(&mut self) {
+        self.web = None;
+        self.web_error = None;
+        let r = &mut self.settings.remote;
+        if !r.web_enabled {
+            return;
+        }
+        if r.web_token.is_empty() {
+            let Some(token) = crate::remote::secret::random_hex(16) else {
+                self.web_error = Some("random number generator failed".into());
+                return;
+            };
+            r.web_token = token;
+            self.save_due = Some(Instant::now() + SAVE_DELAY);
+        }
+        let proxy = self.proxy.clone();
+        match WebServer::start(
+            r.web_port,
+            r.web_token.clone(),
+            self.remote_state.clone(),
+            move |c| {
+                let _ = proxy.send_event(UserEvent::Remote(c));
+            },
+        ) {
+            Ok(w) => self.web = Some(w),
+            Err(e) => {
+                tracing::warn!(error = %e, port = r.web_port, "remote web server failed");
+                self.web_error = Some(e.to_string());
+            }
+        }
+        self.fill_remote_state();
+    }
+
+    /// Starts or stops the MQTT client to match the settings.
+    fn restart_mqtt(&mut self) {
+        self.mqtt = None;
+        let r = &mut self.settings.remote;
+        if !r.mqtt_enabled || r.mqtt_host.trim().is_empty() {
+            return;
+        }
+        if r.device_id.is_empty() {
+            let Some(id) = crate::remote::secret::random_hex(4) else {
+                return;
+            };
+            r.device_id = id;
+            self.save_due = Some(Instant::now() + SAVE_DELAY);
+        }
+        let password = crate::remote::secret::unprotect(&r.mqtt_password).unwrap_or_default();
+        let cfg = MqttConfig {
+            host: r.mqtt_host.trim().to_string(),
+            port: r.mqtt_port,
+            user: r.mqtt_user.trim().to_string(),
+            password,
+            device_id: r.device_id.clone(),
+            name_style: self.i18n.t("remote.style").to_string(),
+            name_show: self.i18n.t("remote.show").to_string(),
+            name_auto: self.i18n.t("remote.auto").to_string(),
+        };
+        // The state must be filled before the first announce.
+        self.fill_remote_state();
+        let proxy = self.proxy.clone();
+        match MqttClient::start(cfg, self.remote_state.clone(), move |c| {
+            let _ = proxy.send_event(UserEvent::Remote(c));
+        }) {
+            Ok(m) => self.mqtt = Some(m),
+            Err(e) => tracing::warn!(error = %e, "MQTT thread failed"),
+        }
+    }
+
+    /// Phone link for the settings (SPEC §6.6), if the server runs.
+    fn remote_view(&self) -> RemoteView {
+        let r = &self.settings.remote;
+        RemoteView {
+            url: self.web.as_ref().and_then(|_| {
+                crate::remote::local_ip()
+                    .map(|ip| format!("http://{ip}:{}/?t={}", r.web_port, r.web_token))
+            }),
+            web_error: self.web_error.clone(),
+            mqtt: self.mqtt.as_ref().map(|m| m.status()),
+            password_saved: !r.mqtt_password.is_empty(),
+        }
+    }
+
     /// Keys 1-9: lyrics style by number (SPEC §4 v1.5, saved).
     fn select_lyrics_style(&mut self, style: LyricsStyle) {
         let l = &mut self.settings.lyrics;
@@ -2255,6 +2474,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.background_image = image;
                 }
             }
+            UserEvent::Remote(cmd) => self.on_remote(event_loop, cmd),
             UserEvent::BackgroundImported(result) => {
                 self.on_background_imported(result, event_loop);
             }
@@ -2341,6 +2561,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        self.sync_remote();
         if self.mode == Mode::Active && now >= self.next_monitor_check {
             self.check_monitors(event_loop);
             self.log_position();
