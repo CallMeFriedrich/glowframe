@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::lyrics::LyricLine;
 use crate::ui::chat::word_starts;
-use crate::ui::stars::{AREA, Rng, dist};
+use crate::ui::stars::{FULL, Region, Rng, dist, inside, sample};
 
 /// Words fully visible at once by default (setting, 5..=40).
 pub const MAX_WORDS: usize = 30;
@@ -136,10 +136,15 @@ pub fn place_next(
     prev: Option<(f32, f32)>,
     seed: u64,
     aspect: f32,
+    regions: &[Region],
 ) -> (f32, f32) {
-    let aspect = aspect.clamp(0.5, 4.0);
+    let regions = if regions.is_empty() {
+        &FULL[..]
+    } else {
+        regions
+    };
+    let aspect = aspect.clamp(0.5, 8.0);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let (x0, y0, x1, y1) = AREA;
     let near = |c: (f32, f32)| {
         existing
             .iter()
@@ -153,7 +158,8 @@ pub fn place_next(
         let (seg_min, seg_max) = (0.1 * relax, 0.6 / relax);
         let mut best: Option<((f32, f32), f32)> = None;
         for _ in 0..CANDIDATES {
-            let c = (x0 + (x1 - x0) * rng.next(), y0 + (y1 - y0) * rng.next());
+            let c = sample(&mut rng, regions);
+            debug_assert!(inside(regions, c));
             let room = near(c);
             if fallback.is_none_or(|(_, d)| room > d) {
                 fallback = Some((c, room));
@@ -176,7 +182,7 @@ pub fn place_next(
         }
         relax *= 0.85;
     }
-    fallback.map_or(((x0 + x1) / 2.0, (y0 + y1) / 2.0), |(c, _)| c)
+    fallback.map_or_else(|| sample(&mut rng, regions), |(c, _)| c)
 }
 
 /// The chain of placed stars, extended as the song plays.
@@ -190,6 +196,8 @@ pub struct StarChain {
     pos: Duration,
     /// Words fully visible at once (setting).
     max_words: usize,
+    /// Monitors of the canvas (linked monitors); empty = one monitor.
+    regions: Vec<Region>,
 }
 
 impl StarChain {
@@ -197,6 +205,14 @@ impl StarChain {
         Self {
             max_words: MAX_WORDS,
             ..Self::default()
+        }
+    }
+
+    /// Monitors of the star canvas; a change rebuilds the chain.
+    pub fn set_regions(&mut self, regions: &[Region]) {
+        if self.regions != regions {
+            self.regions = regions.to_vec();
+            self.placed.clear();
         }
     }
 
@@ -235,7 +251,7 @@ impl StarChain {
             let existing: Vec<(f32, f32)> = self.placed.iter().map(|p| p.pos).collect();
             let prev = self.placed.back().filter(|p| p.k + 1 == k).map(|p| p.pos);
             let seed = id ^ (k as u64).wrapping_mul(0xD1B5_4A32_D192_ED03);
-            let pos = place_next(&existing, prev, seed, aspect);
+            let pos = place_next(&existing, prev, seed, aspect, &self.regions);
             self.placed.push_back(Placed {
                 k,
                 pos,
@@ -286,6 +302,7 @@ impl StarChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::stars::AREA;
 
     fn line(secs: f32, text: &str) -> LyricLine {
         LyricLine {

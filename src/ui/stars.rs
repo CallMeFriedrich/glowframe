@@ -5,6 +5,53 @@
 /// Safe area in unit coordinates: below the clock, away from the edges
 /// (the glowing frame) and with room for the label under each star.
 pub(crate) const AREA: (f32, f32, f32, f32) = (0.07, 0.2, 0.93, 0.86);
+
+/// A monitor's part of the star canvas: x, y, width, height in unit
+/// coordinates of the whole canvas (linked monitors, SPEC §5.1 v1.11).
+pub type Region = (f32, f32, f32, f32);
+
+/// One monitor covering the whole canvas.
+pub const FULL: [Region; 1] = [(0.0, 0.0, 1.0, 1.0)];
+
+/// Safe area of a region (AREA applied to it): x0, y0, x1, y1.
+fn inner(r: Region) -> (f32, f32, f32, f32) {
+    let (x0, y0, x1, y1) = AREA;
+    (
+        r.0 + x0 * r.2,
+        r.1 + y0 * r.3,
+        r.0 + x1 * r.2,
+        r.1 + y1 * r.3,
+    )
+}
+
+/// Whether p lies in the safe area of one of the regions.
+pub(crate) fn inside(regions: &[Region], p: (f32, f32)) -> bool {
+    regions.iter().any(|&r| {
+        let (x0, y0, x1, y1) = inner(r);
+        (x0..=x1).contains(&p.0) && (y0..=y1).contains(&p.1)
+    })
+}
+
+/// Random point in the safe areas, regions weighted by their size.
+pub(crate) fn sample(rng: &mut Rng, regions: &[Region]) -> (f32, f32) {
+    let regions = if regions.is_empty() {
+        &FULL[..]
+    } else {
+        regions
+    };
+    let total: f32 = regions.iter().map(|r| r.2 * r.3).sum();
+    let mut pick = rng.next() * total;
+    let mut chosen = regions[regions.len() - 1];
+    for &r in regions {
+        if pick < r.2 * r.3 {
+            chosen = r;
+            break;
+        }
+        pick -= r.2 * r.3;
+    }
+    let (x0, y0, x1, y1) = inner(chosen);
+    (x0 + (x1 - x0) * rng.next(), y0 + (y1 - y0) * rng.next())
+}
 const CANDIDATES: usize = 60;
 
 pub(crate) struct Rng(pub(crate) u64);
@@ -58,20 +105,19 @@ fn point_segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32), aspect: f32) 
 /// Last resort when the area is crowded: never cross a line (the hard
 /// rule), but allow short segments and tight spacing. A crossing-free
 /// point always exists close to the previous star.
-fn fallback(pts: &[(f32, f32)], rng: &mut Rng, aspect: f32) -> (f32, f32) {
-    let (x0, y0, x1, y1) = AREA;
+fn fallback(pts: &[(f32, f32)], rng: &mut Rng, aspect: f32, regions: &[Region]) -> (f32, f32) {
     let Some(&prev) = pts.last() else {
-        return ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        return sample(rng, regions);
     };
     let mut best: Option<((f32, f32), f32)> = None;
     for k in 0..600 {
         // Search outward from the previous star.
         let radius = 0.04 + 0.5 * (k as f32 / 600.0);
         let c = (
-            (prev.0 + (rng.next() - 0.5) * 2.0 * radius / aspect).clamp(x0, x1),
-            (prev.1 + (rng.next() - 0.5) * 2.0 * radius).clamp(y0, y1),
+            prev.0 + (rng.next() - 0.5) * 2.0 * radius / aspect,
+            prev.1 + (rng.next() - 0.5) * 2.0 * radius,
         );
-        if pts.windows(2).any(|w| segments_cross(w[0], w[1], prev, c)) {
+        if !inside(regions, c) || pts.windows(2).any(|w| segments_cross(w[0], w[1], prev, c)) {
             continue;
         }
         let near = pts
@@ -85,11 +131,21 @@ fn fallback(pts: &[(f32, f32)], rng: &mut Rng, aspect: f32) -> (f32, f32) {
     best.map_or(prev, |(c, _)| c)
 }
 
+#[cfg(test)]
 pub fn positions(n: usize, seed: u64, aspect: f32) -> Vec<(f32, f32)> {
-    let aspect = aspect.clamp(0.5, 4.0);
+    positions_in(n, seed, aspect, &FULL)
+}
+
+/// `positions` on a canvas made of several monitors (`regions`).
+pub fn positions_in(n: usize, seed: u64, aspect: f32, regions: &[Region]) -> Vec<(f32, f32)> {
+    let regions = if regions.is_empty() {
+        &FULL[..]
+    } else {
+        regions
+    };
+    let aspect = aspect.clamp(0.5, 8.0);
     // Mix the seed so neighbouring seeds give unrelated patterns.
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let (x0, y0, x1, y1) = AREA;
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n);
     // Fewer words -> more space each.
     let base_min = (0.75 / (n.max(1) as f32).sqrt()).clamp(0.16, 0.42);
@@ -100,7 +156,7 @@ pub fn positions(n: usize, seed: u64, aspect: f32) -> Vec<(f32, f32)> {
             let (seg_min, seg_max) = (0.14 * relax, 0.62 / relax.max(0.3));
             let mut best: Option<((f32, f32), f32)> = None;
             for _ in 0..CANDIDATES {
-                let c = (x0 + (x1 - x0) * rng.next(), y0 + (y1 - y0) * rng.next());
+                let c = sample(&mut rng, regions);
                 let near = pts
                     .iter()
                     .map(|p| dist(*p, c, aspect))
@@ -132,7 +188,7 @@ pub fn positions(n: usize, seed: u64, aspect: f32) -> Vec<(f32, f32)> {
                 break c;
             }
             if relax < 0.2 {
-                break fallback(&pts, &mut rng, aspect);
+                break fallback(&pts, &mut rng, aspect, regions);
             }
             relax *= 0.8;
         };
@@ -213,5 +269,17 @@ mod tests {
             (1.0, 1.0),
             (2.0, 0.0)
         ));
+    }
+
+    #[test]
+    fn linked_canvas_avoids_dead_corners() {
+        // A big monitor left and a smaller one right (top aligned): the
+        // lower right of the canvas belongs to no monitor.
+        let regions = [(0.0, 0.0, 0.6, 1.0), (0.6, 0.0, 0.4, 0.667)];
+        for seed in 0..60u64 {
+            for p in positions_in(8, seed, 2.96, &regions) {
+                assert!(inside(&regions, p), "{p:?}");
+            }
+        }
     }
 }

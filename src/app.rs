@@ -34,7 +34,7 @@ use crate::render::ui::{
     BubbleKind, ButtonView, ChatBubble, ChatView, CoverLyricsView, LyricsView, TrackView, UiModel,
 };
 use crate::render::ui::{
-    ChainStar, ChainView, CodeView, DeckView, LineView, StarsView, StyleMenuView, WordView,
+    Canvas, ChainStar, ChainView, CodeView, DeckView, LineView, StarsView, StyleMenuView, WordView,
 };
 use crate::render::{FrameResult, Gpu, Surface};
 use crate::settings::model::ColorMode;
@@ -54,9 +54,11 @@ use crate::ui::chain::{ChainWord, StarChain, chain_words};
 use crate::ui::chat::{ChatThread, reveal_words};
 use crate::ui::clock::{self, ClockFormat, LocalTime};
 use crate::ui::code::{Camera, CameraView, CodeDoc};
+use crate::ui::contour::{Edge, IRect, local_edges, outer_contour};
 use crate::ui::frame::{FrameAnimator, FrameInputs, FrameState, preset_colors};
 use crate::ui::idle::{IdleScheduler, IdleVariant, WakeGate, wake_distance};
 use crate::ui::layout::{self, Button};
+use crate::ui::stars::Region;
 use crate::ui::vinyl::Turntable;
 use crate::update::Release;
 
@@ -365,6 +367,18 @@ struct UiFrame {
     karaoke_mix: f32,
 }
 
+/// Linked animation monitors (SPEC §5.1 v1.11).
+struct Linked {
+    /// Window showing the selected view; the others show the album.
+    main: WindowId,
+    /// Bounding box of all animation monitors (physical pixels).
+    union: IRect,
+    /// Monitors as parts of the star canvas (unit coordinates).
+    regions: Vec<Region>,
+    /// Parts of the shared ring per window, in its own pixels.
+    edges: HashMap<WindowId, Vec<Edge>>,
+}
+
 pub struct App {
     args: CliArgs,
     proxy: EventLoopProxy<UserEvent>,
@@ -398,6 +412,8 @@ pub struct App {
     /// Shown as a hint in the settings window (phase 7).
     hotkey_error: Option<String>,
     windows: Vec<MonitorWindow>,
+    /// Linked animation monitors (SPEC §5.1 v1.11), `None` = independent.
+    linked: Option<Linked>,
     gpu: Option<Gpu>,
     /// GPU init failed for this activation: animation monitors stay black.
     gpu_failed: bool,
@@ -477,6 +493,7 @@ impl App {
             hotkey: None,
             hotkey_error: None,
             windows: Vec::new(),
+            linked: None,
             gpu: None,
             gpu_failed: false,
             animator: FrameAnimator::new(now),
@@ -673,6 +690,7 @@ impl App {
         self.windows.clear();
         self.monitors = Some(fullscreen::monitor_signature(event_loop));
         self.windows = fullscreen::create_windows(event_loop, &self.settings);
+        self.compute_linked();
         self.ui.cursor_hidden = false;
         self.ensure_surfaces();
         self.next_monitor_check = Instant::now() + MONITOR_POLL;
@@ -914,6 +932,11 @@ impl App {
         let rebuild = new.monitors != old.monitors
             || transparent(&new) != transparent(old)
             || new.background.keep_taskbar != old.background.keep_taskbar;
+        if (new.link_monitors, &new.main_monitor) != (old.link_monitors, &old.main_monitor) {
+            self.compute_linked();
+            // The chain is placed for the old canvas.
+            self.lyrics_ui.chain.set_regions(&[]);
+        }
         if rebuild && self.mode == Mode::Active {
             self.build_windows(event_loop);
             if let Some(sw) = &self.settings_window {
@@ -1694,6 +1717,12 @@ impl App {
                 (Some(l), Some(pos)) => {
                     let aspect = self.chain_aspect();
                     let max = usize::from(ls.chain_words);
+                    let regions = self
+                        .linked
+                        .as_ref()
+                        .map_or(&crate::ui::stars::FULL[..], |l| &l.regions[..])
+                        .to_vec();
+                    self.lyrics_ui.chain.set_regions(&regions);
                     self.lyrics_ui.chain.set_max_words(max);
                     self.lyrics_ui.chain.update(l.id, &l.lines, pos, aspect);
                     self.lyrics_ui.chain_gone = None;
@@ -1979,6 +2008,9 @@ impl App {
 
     /// Aspect ratio for placing chain stars: the first animation monitor.
     fn chain_aspect(&self) -> f32 {
+        if let Some(l) = &self.linked {
+            return l.union.2 as f32 / l.union.3 as f32;
+        }
         self.windows
             .iter()
             .find_map(|w| w.surface.as_ref())
@@ -1986,6 +2018,70 @@ impl App {
                 let (w, h) = s.size_dip();
                 w / h.max(1.0)
             })
+    }
+
+    /// Main monitor, shared ring and star canvas of linked monitors
+    /// (SPEC §5.1 v1.11). Called whenever windows or settings change.
+    fn compute_linked(&mut self) {
+        self.linked = None;
+        self.animator.set_ring_scale(1.0);
+        let anim: Vec<&MonitorWindow> = self
+            .windows
+            .iter()
+            .filter(|w| w.mode == MonitorMode::Animation)
+            .collect();
+        if !self.settings.link_monitors || anim.len() < 2 {
+            return;
+        }
+        let rect = |w: &MonitorWindow| -> IRect {
+            let (p, s) = w.rect;
+            (p.x, p.y, s.width as i32, s.height as i32)
+        };
+        let main = anim
+            .iter()
+            .find(|w| self.settings.main_monitor.as_deref() == Some(w.name.as_str()))
+            .or_else(|| anim.iter().find(|w| w.primary))
+            .or(anim.first())
+            .map(|w| (w.id(), rect(w)));
+        let Some((main_id, main_rect)) = main else {
+            return;
+        };
+        let rects: Vec<IRect> = anim.iter().map(|w| rect(w)).collect();
+        let contour = outer_contour(&rects);
+        let x0 = rects.iter().map(|r| r.0).min().unwrap_or(0);
+        let y0 = rects.iter().map(|r| r.1).min().unwrap_or(0);
+        let x1 = rects.iter().map(|r| r.0 + r.2).max().unwrap_or(1);
+        let y1 = rects.iter().map(|r| r.1 + r.3).max().unwrap_or(1);
+        let union = (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1));
+        let regions = rects
+            .iter()
+            .map(|r| {
+                (
+                    (r.0 - x0) as f32 / union.2 as f32,
+                    (r.1 - y0) as f32 / union.3 as f32,
+                    r.2 as f32 / union.2 as f32,
+                    r.3 as f32 / union.3 as f32,
+                )
+            })
+            .collect();
+        let edges = anim
+            .iter()
+            .map(|w| {
+                let mut e = local_edges(&contour, rect(w));
+                e.truncate(crate::render::MAX_EDGES);
+                (w.id(), e)
+            })
+            .collect();
+        let main_perimeter = 2.0 * (main_rect.2 + main_rect.3) as f32;
+        self.animator
+            .set_ring_scale(contour.length / main_perimeter.max(1.0));
+        tracing::info!(monitors = rects.len(), ?union, "monitors linked");
+        self.linked = Some(Linked {
+            main: main_id,
+            union,
+            regions,
+            edges,
+        });
     }
 
     /// Constellation V2 view model (SPEC §5.4c2).
@@ -2431,7 +2527,37 @@ impl App {
         ]
     }
 
-    fn render(&mut self, id: WindowId) {
+    /// One frame for all animation monitors, paced by one of them.
+    ///
+    /// Windows delivers WM_PAINT with the lowest priority and always to the
+    /// first window that needs one: if every window re-armed its own
+    /// redraw, the focused one would starve the others (they froze). So the
+    /// first animation window is the pacer: its redraw renders every
+    /// monitor and only it asks for the next frame.
+    fn render_tick(&mut self, id: WindowId) {
+        let pacer = self
+            .windows
+            .iter()
+            .find(|w| w.surface.is_some())
+            .map(|w| w.id());
+        if pacer != Some(id) {
+            // A redraw of another monitor (resize, expose): this frame only.
+            self.render(id, false);
+            return;
+        }
+        let others: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|w| w.surface.is_some() && w.id() != id)
+            .map(|w| w.id())
+            .collect();
+        for o in others {
+            self.render(o, false);
+        }
+        self.render(id, true);
+    }
+
+    fn render(&mut self, id: WindowId, rearm: bool) {
         let now = Instant::now();
         self.last_frame = now;
         let state = self.frame_state();
@@ -2482,7 +2608,36 @@ impl App {
             since_beat,
             energy,
         };
-        let params = self.animator.update(now, &inputs, size.0, size.1);
+        let mut params = self.animator.update(now, &inputs, size.0, size.1);
+        // Linked monitors: this monitor's part of the shared ring.
+        let mut second = false;
+        let mut canvas = Canvas {
+            x: 0.0,
+            y: 0.0,
+            w: size_dip.0,
+            h: size_dip.1,
+        };
+        if let Some(l) = &self.linked
+            && let Some(edges) = l.edges.get(&id)
+        {
+            params.linked = 1.0;
+            params.edge_count = edges.len() as f32;
+            for (k, e) in edges.iter().enumerate() {
+                params.edges[k] = [e.a.0, e.a.1, e.b.0, e.b.1];
+                params.edge_s[k] = [e.s0, e.s1, 0.0, 0.0];
+            }
+            second = l.main != id;
+            if let Some(w) = self.windows.iter().find(|w| w.id() == id) {
+                let k = w.window.scale_factor() as f32;
+                let (p, _) = w.rect;
+                canvas = Canvas {
+                    x: (l.union.0 - p.x) as f32 / k,
+                    y: (l.union.1 - p.y) as f32 / k,
+                    w: l.union.2 as f32 / k,
+                    h: l.union.3 as f32 / k,
+                };
+            }
+        }
 
         // Track change: the old cover fades while growing a little, the new
         // one springs in from slightly smaller (overshoot comes from the spring).
@@ -2574,6 +2729,12 @@ impl App {
             standby_title: self.i18n.t("fullscreen.waiting"),
             standby_hint: self.i18n.t("fullscreen.esc_esc"),
             esc_hint: (hint_alpha > 0.0).then(|| (self.i18n.t("fullscreen.esc_again"), hint_alpha)),
+            second,
+            canvas,
+            regions: self
+                .linked
+                .as_ref()
+                .map_or(&crate::ui::stars::FULL[..], |l| &l.regions[..]),
             style_menu: self.style_menu.map(|selected| StyleMenuView {
                 title: self.i18n.t("fullscreen.style_menu"),
                 hint: self.i18n.t("fullscreen.style_menu_hint"),
@@ -2596,7 +2757,9 @@ impl App {
         };
         let Some(surface) = &w.surface else { return };
         let result = surface.render(gpu, &params, &model);
-        w.window.request_redraw();
+        if rearm {
+            w.window.request_redraw();
+        }
         if result == FrameResult::DeviceLost {
             self.device_lost();
         }
@@ -2702,7 +2865,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::RedrawRequested => {
                 let has_surface = self.window(id).is_some_and(|w| w.surface.is_some());
                 if has_surface {
-                    self.render(id);
+                    self.render_tick(id);
                 } else if let Some(w) = self.window(id) {
                     fullscreen::paint_black(&w.window);
                 }

@@ -36,6 +36,18 @@ pub struct GlowParams {
     /// Distance between the comets (fraction of the perimeter).
     pub spread: f32,
     pub _pad: [f32; 3],
+    /// Linked monitors (SPEC §5.1 v1.11): 1 = the glow follows `edges`,
+    /// the parts of the shared ring on this monitor's border.
+    pub linked: f32,
+    pub edge_count: f32,
+    pub _pad2: [f32; 2],
+    /// Edge from (x, y) to (z, w) in this monitor's pixels.
+    pub edges: [[f32; 4]; MAX_EDGES],
+    /// Ring position of the edge's start and end (fractions), 0, 0.
+    pub edge_s: [[f32; 4]; MAX_EDGES],
 }
+
+/// Ring edges per monitor the shader takes.
+pub const MAX_EDGES: usize = 8;
 
 const _: () = assert!(size_of::<GlowParams>().is_multiple_of(16));

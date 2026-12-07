@@ -36,6 +36,10 @@ beat, with a player view, a large cover view and line-synced lyrics.
   the song time, level LEDs bounce with the beat and the tape winds from left
   to right as the song plays, with the lyrics below, and **8** karaoke, a stage
   with a light cone pulsing to the beat where the sung words fill with color.
+- **Several monitors:** with more than one monitor on "Animation", one glowing
+  ring runs around the outer edge of all of them. The main monitor shows the
+  view, the others show the album cover; the one-word style is mirrored and
+  the constellations spread across all monitors.
 - **Without lyrics:** each song shows the cover, a spinning vinyl record or
   the cassette deck (picked at random per song).
 - **Backgrounds:** black, your Windows wallpaper, your own image (at least
@@ -139,7 +143,7 @@ the fullscreen mode is running, and are saved automatically.
 |---|---|
 | General | Language (top right), hotkey (click **Change** and press a combination with Ctrl or Alt), start with Windows, check for updates / install |
 | Background | Black, Windows wallpaper, custom image (≥ 2560×1440), transparent; dimming 0–90 %; keep the taskbar visible |
-| Monitors | Per monitor: **Animation** (frame and player), **Black**, or **Free** (not covered). Default: primary monitor animation, others black |
+| Monitors | Per monitor: **Animation** (frame and player), **Black**, or **Free** (not covered). Default: primary monitor animation, others black. **Link monitors** (on by default) and the main monitor |
 | View | Time until the cover view (2–60 s), show date and time on/off |
 | Frame | Brightness, width, rotation speed, beat reaction (0 % turns the beat off), color mode (cover colors or a fixed palette: Neon Pink, Ocean, Sunset, Mono, custom colors) |
 | Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word/cassette/karaoke), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |

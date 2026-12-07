@@ -172,6 +172,26 @@ pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec
                         ui.end_row();
                     }
                 });
+                // Linked monitors (SPEC §5.1 v1.11).
+                ui.add_space(6.0);
+                ui.checkbox(&mut s.link_monitors, i18n.t("settings.link_monitors"));
+                if s.link_monitors && info.monitors.len() > 1 {
+                    ui.indent("main_monitor", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(i18n.t("settings.main_monitor"));
+                            for (i, m) in info.monitors.iter().enumerate() {
+                                let is_main = match &s.main_monitor {
+                                    Some(id) => *id == m.id,
+                                    None => m.primary,
+                                };
+                                let text = format!("{} {}", i18n.t("settings.monitor"), i + 1);
+                                if ui.radio(is_main, text).clicked() {
+                                    s.main_monitor = Some(m.id.clone());
+                                }
+                            }
+                        });
+                    });
+                }
             });
 
             section(ui, i18n.t("settings.view"), |ui| {

@@ -122,6 +122,8 @@ pub struct FrameAnimator {
     comets: usize,
     comet_w: [Spring; 2],
     spread: Spring,
+    /// Ring length / main monitor perimeter (linked monitors, >= 1).
+    ring_scale: f32,
 }
 
 /// Each extra comet shortens the tails by this fraction.
@@ -142,6 +144,12 @@ pub struct FrameInputs<'a> {
 }
 
 impl FrameAnimator {
+    /// Linked monitors: length of the shared ring relative to the main
+    /// monitor's perimeter (1 = one monitor).
+    pub fn set_ring_scale(&mut self, scale: f32) {
+        self.ring_scale = scale.max(1.0);
+    }
+
     pub fn new(now: Instant) -> Self {
         let stops = to_stops(&[]);
         Self {
@@ -160,6 +168,7 @@ impl FrameAnimator {
             comets: 1,
             comet_w: [Spring::smooth(0.0, 1.4); 2],
             spread: Spring::new(0.5, 1.6, 0.95),
+            ring_scale: 1.0,
         }
     }
 
@@ -235,7 +244,10 @@ impl FrameAnimator {
             .clamp(0.0, 1.0);
         let intro = self.intro.update(now, 1.0).clamp(0.0, 1.0);
 
-        let laps_per_sec = s.speed as f64 / 100.0 * LAPS_PER_SEC_AT_100;
+        // A longer shared ring (linked monitors) is travelled at the same
+        // pixel speed, and head and tail keep their pixel size.
+        let ring = self.ring_scale.max(1.0);
+        let laps_per_sec = s.speed as f64 / 100.0 * LAPS_PER_SEC_AT_100 / ring as f64;
         let phase = self
             .phase
             .unwrap_or_else(|| start_phase(width as f32, height as f32) as f64);
@@ -258,7 +270,7 @@ impl FrameAnimator {
             .update(now, f32::from(u8::from(self.comets >= 3)))
             .clamp(0.0, 1.0);
         let spread = self.spread.update(now, spread_for(self.comets));
-        let tail_len = TAIL_LEN * (1.0 - TAIL_SHRINK_PER_COMET * (w1 + w2));
+        let tail_len = TAIL_LEN * (1.0 - TAIL_SHRINK_PER_COMET * (w1 + w2)) / ring;
 
         let h = height as f32;
         let stops = self.current_stops(now);
@@ -282,11 +294,11 @@ impl FrameAnimator {
             base_level: BASE_LEVEL,
             tail_len,
             dither_seed: (time * 7.13).fract(),
-            head_len: HEAD_LEN,
-            lead_len: LEAD_LEN,
+            head_len: HEAD_LEN / ring,
+            lead_len: LEAD_LEN / ring,
             comet_w: [w1, w2],
             spread,
-            _pad: [0.0; 3],
+            ..Default::default()
         }
     }
 }

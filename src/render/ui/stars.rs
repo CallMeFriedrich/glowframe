@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 
 use super::*;
 use crate::ui::anim::spring_step;
-use crate::ui::stars::positions;
+use crate::ui::stars::positions_in;
 
 pub(super) struct StarFormats {
     word: IDWriteTextFormat,
@@ -99,6 +99,7 @@ pub(super) fn draw(p: &Painter, m: &UiModel, v: &StarsView, base: &Matrix3x2, al
         let n = words(v.previous).len() as f32;
         constellation(
             p,
+            m,
             v.previous,
             v.previous_seed,
             n,
@@ -123,6 +124,7 @@ pub(super) fn draw(p: &Painter, m: &UiModel, v: &StarsView, base: &Matrix3x2, al
     let current = v.revealed.floor().max(0.0) as usize;
     constellation(
         p,
+        m,
         v.current,
         v.current_seed,
         v.revealed,
@@ -134,8 +136,10 @@ pub(super) fn draw(p: &Painter, m: &UiModel, v: &StarsView, base: &Matrix3x2, al
 
 /// One line as stars + connecting lines. `revealed` words are visible;
 /// `current` is highlighted.
+#[allow(clippy::too_many_arguments)]
 fn constellation(
     p: &Painter,
+    m: &UiModel,
     text: &str,
     seed: u64,
     revealed: f32,
@@ -150,10 +154,12 @@ fn constellation(
     let (w, h) = res.size;
     let words = words(text);
     // Random points of the whole screen, new pattern per line.
-    let pos = positions(words.len(), seed, w / h.max(1.0));
+    // Random points of the whole canvas (all linked monitors).
+    let cv = m.canvas;
+    let pos = positions_in(words.len(), seed, cv.w / cv.h.max(1.0), m.regions);
     let at = |i: usize| {
         let (u, v) = pos[i];
-        (u * w, v * h)
+        (cv.x + u * cv.w, cv.y + v * cv.h)
     };
     let [r, g, b] = accent;
     let star_r = h * 0.0085;
@@ -259,7 +265,8 @@ pub(super) fn draw_chain(p: &Painter, m: &UiModel, v: &ChainView, base: &Matrix3
     let res = p.res;
     let (w, h) = res.size;
     let [r, g, b] = m.accent;
-    let at = |s: &ChainStar| (s.pos.0 * w, s.pos.1 * h);
+    let cv = m.canvas;
+    let at = |s: &ChainStar| (cv.x + s.pos.0 * cv.w, cv.y + s.pos.1 * cv.h);
     let star_r = h * 0.0085;
     let line_w = (h * 0.0018).max(1.0);
     // Recency 1 (newest) .. 0 (30 words back).

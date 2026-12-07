@@ -325,6 +325,11 @@ pub struct Settings {
     /// Monitor device name (e.g. `\\.\DISPLAY1`) -> mode. Monitors not listed
     /// use the default: primary = Animation, others = Black.
     pub monitors: BTreeMap<String, MonitorMode>,
+    /// Animation monitors work together (SPEC §5.1 v1.11): one shared ring,
+    /// the main monitor shows the view, the others the album.
+    pub link_monitors: bool,
+    /// Device name of the main monitor; `None` = the Windows primary.
+    pub main_monitor: Option<String>,
     pub cover_view_delay_s: u32,
     /// Clock line with date and time at the top (v1.2).
     pub show_clock: bool,
@@ -347,6 +352,8 @@ impl Default for Settings {
             language: None,
             hotkey: "Ctrl+Alt+L".into(),
             monitors: BTreeMap::new(),
+            link_monitors: true,
+            main_monitor: None,
             cover_view_delay_s: 5,
             show_clock: true,
             autostart: false,

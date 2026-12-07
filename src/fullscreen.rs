@@ -38,6 +38,9 @@ pub struct MonitorWindow {
     pub rect: (PhysicalPosition<i32>, PhysicalSize<u32>),
     /// Real transparency via DirectComposition (SPEC §5.1 v1.5).
     pub transparent: bool,
+    /// Monitor device name and whether it is the Windows primary.
+    pub name: String,
+    pub primary: bool,
 }
 
 impl MonitorWindow {
@@ -145,6 +148,8 @@ pub fn create_windows(event_loop: &ActiveEventLoop, settings: &Settings) -> Vec<
                     mode,
                     rect: (pos, size),
                     transparent,
+                    name: name.clone(),
+                    primary: is_primary,
                 });
             }
             Err(e) => tracing::error!(error = %e, monitor = %name, "window creation failed"),

@@ -15,15 +15,15 @@ use crate::ui::chat::word_ranges_utf16;
 
 pub(super) struct KaraokeFormats {
     line: IDWriteTextFormat,
-    line_size: f32,
     next: IDWriteTextFormat,
-    next_size: f32,
 }
 
 impl KaraokeFormats {
     pub(super) fn new(dwrite: &IDWriteFactory, ui_font: &str, h: f32) -> Result<Self> {
         let line_size = (0.075 * h).clamp(28.0, 150.0);
         let next_size = line_size * 0.48;
+        // Centered and wrapping: long lines break instead of being cut
+        // with an ellipsis (SPEC §5.4h).
         let make = |weight, size| -> Result<IDWriteTextFormat> {
             let f = text_format(
                 dwrite,
@@ -31,17 +31,25 @@ impl KaraokeFormats {
                 weight,
                 size,
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                false,
+                true,
             )?;
-            // SAFETY: plain format setter.
-            unsafe { f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)? };
+            // SAFETY: plain format setter; no trimming sign.
+            unsafe {
+                f.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity:
+                            windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_NONE,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    },
+                    None,
+                )?;
+            }
             Ok(f)
         };
         Ok(Self {
             line: make(DWRITE_FONT_WEIGHT_BOLD, line_size)?,
-            line_size,
             next: make(DWRITE_FONT_WEIGHT_SEMI_BOLD, next_size)?,
-            next_size,
         })
     }
 }
@@ -181,105 +189,133 @@ pub(super) fn draw(p: &Painter, m: &UiModel, v: &LineView, base: &Matrix3x2, alp
         return;
     }
 
-    // Current line: white, filled with the accent up to the sung position.
+    // Current line: white, filled with the accent up to the sung position;
+    // long lines wrap and the fill runs through every part.
     let c = v.change.clamp(0.0, 1.0);
     let f = &p.res.karaoke;
     let rise = (1.0 - c) * h * 0.04;
-    if let Some((tl, width, _)) = p.measured(v.current, &f.line, f.line_size * 1.6) {
-        let k = (w * 0.86 / width.max(1.0)).min(1.0);
-        let (x, y) = (w / 2.0 - width * k / 2.0, h * 0.44 + rise);
-        let mt = Matrix3x2 {
-            M11: k,
-            M12: 0.0,
-            M21: 0.0,
-            M22: k,
-            M31: x,
-            M32: y,
-        };
-        p.set_transform(&mat_mul(&mt, base));
-        p.layout_at(&tl, 0.0, 0.0, color(1.0, 1.0, 1.0, 0.9 * c * alpha));
-        let fill = fill_x(&tl, v.current, v.revealed);
-        if fill > 0.0 {
-            let [fr, fg, fb] = lift(m.accent, 0.35);
+    let box_w = w * 0.86;
+    let x = (w - box_w) / 2.0;
+    let mut next_y = h * 0.6;
+    if let Some((tl, lh)) = wrapped(p, v.current, &f.line, box_w) {
+        let y = h * 0.47 - lh / 2.0 + rise;
+        p.layout_at(&tl, x, y, color(1.0, 1.0, 1.0, 0.9 * c * alpha));
+        let [fr, fg, fb] = lift(m.accent, 0.35);
+        for clip in fill_clips(&tl, v.current, v.revealed) {
             // SAFETY: clip push/pop pair between BeginDraw/EndDraw.
             unsafe {
                 p.ctx.PushAxisAlignedClip(
-                    &d2d_rect(Rect::new(
-                        -10.0,
-                        -f.line_size,
-                        fill + 10.0,
-                        f.line_size * 4.0,
-                    )),
+                    &d2d_rect(Rect::new(x - 10.0, y + clip.1, clip.0 + 10.0, clip.2)),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
             }
-            p.layout_at(&tl, 0.0, 0.0, color(fr, fg, fb, c * alpha));
+            p.layout_at(&tl, x, y, color(fr, fg, fb, c * alpha));
             // SAFETY: matches the push above.
             unsafe { p.ctx.PopAxisAlignedClip() };
         }
-        p.set_transform(base);
+        next_y = y + lh + h * 0.03;
     }
-    // The previous line leaves upwards.
+    // The previous line leaves upwards in the fill color.
     if c < 1.0
-        && let Some((tl, width, _)) = p.measured(v.previous, &f.line, f.line_size * 1.6)
+        && let Some((tl, lh)) = wrapped(p, v.previous, &f.line, box_w)
     {
-        let k = (w * 0.86 / width.max(1.0)).min(1.0);
-        let mt = Matrix3x2 {
-            M11: k,
-            M12: 0.0,
-            M21: 0.0,
-            M22: k,
-            M31: w / 2.0 - width * k / 2.0,
-            M32: h * 0.44 - c * h * 0.06,
-        };
-        p.set_transform(&mat_mul(&mt, base));
+        let y = h * 0.47 - lh / 2.0 - c * h * 0.06;
         let [fr, fg, fb] = lift(m.accent, 0.35);
-        p.layout_at(&tl, 0.0, 0.0, color(fr, fg, fb, (1.0 - c) * alpha));
-        p.set_transform(base);
+        p.layout_at(&tl, x, y, color(fr, fg, fb, (1.0 - c) * alpha));
     }
-    // Next line, dimmed.
-    if let Some((tl, width, _)) = p.measured(v.next, &f.next, f.next_size * 1.6) {
-        let k = (w * 0.8 / width.max(1.0)).min(1.0);
-        let mt = Matrix3x2 {
-            M11: k,
-            M12: 0.0,
-            M21: 0.0,
-            M22: k,
-            M31: w / 2.0 - width * k / 2.0,
-            M32: h * 0.6 + rise * 0.5,
-        };
-        p.set_transform(&mat_mul(&mt, base));
-        p.layout_at(&tl, 0.0, 0.0, color(1.0, 1.0, 1.0, 0.42 * c * alpha));
-        p.set_transform(base);
+    // Next line, dimmed, below the current one.
+    if let Some((tl, _)) = wrapped(p, v.next, &f.next, w * 0.8) {
+        p.layout_at(
+            &tl,
+            w * 0.1,
+            next_y + rise * 0.5,
+            color(1.0, 1.0, 1.0, 0.42 * c * alpha),
+        );
     }
 }
 
-/// x position (layout units) up to which `revealed` words are sung; the
-/// word in progress is filled proportionally.
-fn fill_x(tl: &IDWriteTextLayout, text: &str, revealed: f32) -> f32 {
+/// Wrapped, centered layout of `text` in a box `width` wide and its height.
+fn wrapped(
+    p: &Painter,
+    text: &str,
+    f: &IDWriteTextFormat,
+    width: f32,
+) -> Option<(IDWriteTextLayout, f32)> {
+    if text.is_empty() {
+        return None;
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: DirectWrite calls with a valid format and out-pointer.
+    unsafe {
+        let tl = p
+            .res
+            .dwrite
+            .CreateTextLayout(&wide, f, width, 10_000.0)
+            .ok()?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        tl.GetMetrics(&mut m).ok()?;
+        Some((tl, m.height))
+    }
+}
+
+/// Clip boxes of the sung part, one per wrapped line: (right edge x, top,
+/// height) in layout coordinates.
+fn fill_clips(tl: &IDWriteTextLayout, text: &str, revealed: f32) -> Vec<(f32, f32, f32)> {
+    let fill = fill_pos(text, revealed);
+    if fill <= 0.0 {
+        return Vec::new();
+    }
+    let mut count = 0u32;
+    // SAFETY: first call only asks for the line count.
+    unsafe {
+        let _ = tl.GetLineMetrics(None, &mut count);
+    }
+    let mut lines = vec![DWRITE_LINE_METRICS::default(); count as usize];
+    // SAFETY: the slice holds `count` entries.
+    if unsafe { tl.GetLineMetrics(Some(&mut lines), &mut count) }.is_err() {
+        return Vec::new();
+    }
+    let x_at = |pos: u32, trailing: bool| -> f32 {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        // SAFETY: out-pointers to locals; position inside the text.
+        unsafe {
+            let _ = tl.HitTestTextPosition(pos, trailing, &mut x, &mut y, &mut m);
+        }
+        x
+    };
+    let mut out = Vec::new();
+    let (mut start, mut top) = (0u32, 0.0f32);
+    for l in &lines {
+        let end = start + l.length;
+        let visible_end = end - l.trailingWhitespaceLength;
+        if fill >= visible_end as f32 {
+            out.push((100_000.0, top, l.height));
+        } else if fill > start as f32 {
+            let i = fill.floor() as u32;
+            let x0 = x_at(i, false);
+            let x1 = x_at(i, true);
+            out.push((x0 + (x1 - x0) * fill.fract(), top, l.height));
+        }
+        start = end;
+        top += l.height;
+    }
+    out
+}
+
+/// UTF-16 position up to which `revealed` words are sung (fractional in
+/// the word in progress).
+fn fill_pos(text: &str, revealed: f32) -> f32 {
     let words = word_ranges_utf16(text);
     if words.is_empty() || revealed <= 0.0 {
         return 0.0;
     }
     let k = revealed.floor() as usize;
-    let pos = |i: u32, trailing: bool| -> f32 {
-        let (mut x, mut y) = (0.0f32, 0.0f32);
-        let mut m = DWRITE_HIT_TEST_METRICS::default();
-        // SAFETY: out-pointers to locals; position inside the text.
-        unsafe {
-            let _ = tl.HitTestTextPosition(i, trailing, &mut x, &mut y, &mut m);
-        }
-        x
-    };
     match words.get(k) {
         None => {
             let (s, l) = words[words.len() - 1];
-            pos(s + l - 1, true)
+            (s + l) as f32
         }
-        Some(&(s, l)) => {
-            let x0 = pos(s, false);
-            let x1 = pos(s + l - 1, true);
-            x0 + (x1 - x0) * revealed.fract()
-        }
+        Some(&(s, l)) => s as f32 + l as f32 * revealed.fract(),
     }
 }

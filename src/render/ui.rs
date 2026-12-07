@@ -304,9 +304,25 @@ pub struct UiModel<'a> {
     pub standby_title: &'a str,
     pub standby_hint: &'a str,
     pub esc_hint: Option<(&'a str, f32)>,
+    /// Linked monitors (SPEC §5.1 v1.11): this is not the main monitor
+    /// (shows the album, the mirrored word or its part of the stars), the
+    /// star canvas in this window's DIPs, and the monitors on it.
+    pub second: bool,
+    pub canvas: Canvas,
+    pub regions: &'a [crate::ui::stars::Region],
     /// Style menu (key 0) and the style name toast (SPEC §4 v1.10).
     pub style_menu: Option<StyleMenuView<'a>>,
     pub style_toast: Option<(&'a str, f32)>,
+}
+
+/// Where the star canvas lies in this window (DIPs): unit (u, v) maps to
+/// (x + u * w, y + v * h). One monitor: the window itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Canvas {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 pub struct StyleMenuView<'a> {
@@ -1309,8 +1325,11 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     }
 
     // ----- player view -----
+    // Other linked monitors show the album instead of the player and the
+    // views, except the mirrored word and the shared star canvas.
+    let solo = !m.second;
     let player_a = (1.0 - view) * content;
-    if player_a > 0.0 {
+    if player_a > 0.0 && solo {
         p.set_transform(&player_transform(m, w, h));
         let l = m.player;
         for t in &m.tracks {
@@ -1408,7 +1427,11 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
             - cassette_mix
             - karaoke_mix)
             .max(0.0);
-    if idle_a > 0.0 {
+    if m.second {
+        let shared = view * (word_mix + stars_mix + chain_mix).min(1.0);
+        draw_album(&p, m, content * (1.0 - shared));
+    }
+    if idle_a > 0.0 && solo {
         let base = cover_transform(m, w, h);
         p.set_transform(&base);
         let f = m.focus;
@@ -1470,6 +1493,7 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     // ----- messages view (SPEC §5.4b) -----
     let chat_a = view * content * chat_mix;
     if chat_a > 0.0
+        && solo
         && let Some(c) = &m.chat
     {
         chat::draw(&p, m, c, &cover_transform(m, w, h), chat_a);
@@ -1491,13 +1515,14 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     // ----- code view (SPEC §5.4e) -----
     let code_a = view * content * code_mix;
     if code_a > 0.0
+        && solo
         && let Some(c) = &m.code
     {
         code::draw(&p, m, c, &cover_transform(m, w, h), code_a);
     }
     // ----- cassette and karaoke (SPEC §5.4g/h) -----
     let ct = cover_transform(m, w, h);
-    if let Some(l) = &m.line {
+    if let Some(l) = m.line.as_ref().filter(|_| solo) {
         let a = view * content * cassette_mix;
         if a > 0.0 {
             p.set_transform(&ct);
@@ -1565,19 +1590,21 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     // ----- style toast and menu (SPEC §4 v1.10) -----
     if let Some((text, a)) = m.style_toast
         && a > 0.0
+        && solo
     {
         let pill_w = 40.0 + 9.0 * text.chars().count() as f32;
         let r = Rect::new((w - pill_w) / 2.0, h * 0.105, pill_w, 40.0);
         p.rounded(r, 20.0, color(0.08, 0.08, 0.1, 0.78 * a));
         p.text(text, &res.hint, r, color(1.0, 1.0, 1.0, 0.92 * a));
     }
-    if let Some(menu) = &m.style_menu {
+    if let Some(menu) = m.style_menu.as_ref().filter(|_| solo) {
         draw_style_menu(&p, m, menu);
     }
 
     // ----- Esc hint -----
     if let Some((text, a)) = m.esc_hint
         && a > 0.0
+        && solo
     {
         let pill_w = 24.0 + 8.2 * text.chars().count() as f32;
         let r = Rect::new((w - pill_w) / 2.0, h - 96.0, pill_w, 38.0);
@@ -1763,4 +1790,46 @@ fn draw_style_menu(p: &Painter, m: &UiModel, v: &StyleMenuView) {
         Rect::new(panel.x, panel.y + ph - 40.0, pw, 30.0),
         color(1.0, 1.0, 1.0, 0.45),
     );
+}
+
+/// Album on the other linked monitors (SPEC §5.1 v1.11): the cover large
+/// with ambient light, title and artist below; covers cross-fade on track
+/// changes like everywhere else.
+fn draw_album(p: &Painter, m: &UiModel, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let res = p.res;
+    let (w, h) = res.size;
+    p.set_transform(&cover_transform(m, w, h));
+    let size = (0.6 * h).min(0.8 * w);
+    let r = Rect::centered(w / 2.0, h * 0.44, size, size);
+    let fl = layout::focus(w, h);
+    for t in &m.tracks {
+        let a = alpha * t.alpha;
+        let cr = r.scaled(t.scale);
+        if let Some(s) = t.small {
+            p.ambient(s, cr, 1.3, 0.6 * a);
+        }
+        p.cover(t.image.map(|i| i.as_ref()), cr, a);
+        p.rounded(
+            cr,
+            cr.w * 0.035,
+            color(0.02, 0.02, 0.03, 0.42 * m.pause * a),
+        );
+        let ty = r.y + r.h + h * 0.035;
+        p.text(
+            t.title,
+            &res.focus_title,
+            Rect::new(0.0, ty, w, fl.title.h),
+            color(1.0, 1.0, 1.0, 0.95 * a),
+        );
+        p.text(
+            t.artist,
+            &res.focus_artist,
+            Rect::new(0.0, ty + fl.title.h, w, fl.artist.h),
+            color(1.0, 1.0, 1.0, 0.55 * a),
+        );
+    }
+    p.set_transform(&scale_about(1.0, 0.0, 0.0));
 }

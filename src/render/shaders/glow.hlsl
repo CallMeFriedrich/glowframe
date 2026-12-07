@@ -24,7 +24,54 @@ cbuffer Params : register(b0)
     float2 comet_w;     // weights of comet 2 and 3 (v1.4, one per dominant color)
     float  spread;      // distance between the comets (fraction of the perimeter)
     float3 pad1;
+    // Linked monitors (v1.11): one ring along the outer contour of all
+    // animation monitors; `edges` are its parts on this monitor's border.
+    float  linked;
+    float  edge_count;
+    float2 pad2;
+    float4 edges[8];    // (a.xy, b.xy) in this monitor's pixels
+    float4 edge_s[8];   // ring position of a and b (fractions)
 };
+
+// Distance from p to segment e, and the position t (0..1) along it.
+float seg_dist(float2 p, float4 e, out float t)
+{
+    float2 a = e.xy;
+    float2 ab = e.zw - e.xy;
+    t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-3));
+    return length(p - (a + ab * t));
+}
+
+// Ring position at p from the nearby edges, blended on the unit circle so
+// corners have no seam and the wrap at 1 -> 0 is continuous.
+float ring_coord(float2 p, float reach)
+{
+    float2 acc = float2(0.0, 0.0);
+    int n = (int)edge_count;
+    [loop] for (int i = 0; i < n; i++)
+    {
+        float t;
+        float d = seg_dist(p, edges[i], t);
+        float si = lerp(edge_s[i].x, edge_s[i].y, t);
+        float wgt = exp(-d / reach) + 1e-6;
+        acc += wgt * float2(cos(6.2831853 * si), sin(6.2831853 * si));
+    }
+    return frac(atan2(acc.y, acc.x) / 6.2831853 + 1.0);
+}
+
+// Glow falloff from the ring edges on this monitor (soft glow + core).
+float ring_glow(float2 p, float w, float wc)
+{
+    float g = 0.0;
+    int n = (int)edge_count;
+    [loop] for (int i = 0; i < n; i++)
+    {
+        float t;
+        float d = seg_dist(p, edges[i], t);
+        g += exp(-d / w) * 0.6 + exp(-d / wc) * 1.5;
+    }
+    return g;
+}
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position
 {
@@ -120,7 +167,9 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target
     // Comets along the perimeter: the first one always, a second and third
     // one (weights comet_w) evenly spaced behind it when the cover has
     // several dominant colors.
-    float s = perimeter_coord(p, half_size, corner);
+    float s = (linked > 0.5)
+        ? ring_coord(pos.xy, max(width, 1.0))
+        : perimeter_coord(p, half_size, corner);
     float h0, t0, tt0, h1, t1, tt1, h2, t2, tt2;
     comet_at(s, phase, h0, t0, tt0);
     comet_at(s, frac(phase - spread), h1, t1, tt1);
@@ -150,8 +199,16 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target
     // reaches further into the screen.
     float w = width * (1.0 + 0.35 * beat) * (1.0 + 0.3 * head);
     float wc = max(w * 0.14, 1.0);
-    float4 de = float4(pos.x, size.x - pos.x, pos.y, size.y - pos.y);
-    float glow = dot(exp(-de / w), 0.6) + dot(exp(-de / wc), 1.5);
+    float glow;
+    if (linked > 0.5)
+    {
+        glow = ring_glow(pos.xy, w, wc);
+    }
+    else
+    {
+        float4 de = float4(pos.x, size.x - pos.x, pos.y, size.y - pos.y);
+        glow = dot(exp(-de / w), 0.6) + dot(exp(-de / wc), 1.5);
+    }
     glow = min(glow, 2.2);
 
     float level = brightness * (1.0 + 0.6 * beat) * (0.92 + 0.16 * energy) * (1.0 + 0.35 * head);

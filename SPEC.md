@@ -91,7 +91,12 @@ Vorbild: das Instagram-Reel mit „Lumn“ und dem Song „Flashing Lights“. D
   - **Schwarz**
   - **Frei:** wird nicht abgedeckt
 - **Standard:** Primärmonitor = Animation, alle anderen = Schwarz.
-- **Mehrere Animations-Monitore:** Mehrere Monitore auf „Animation“ sind erlaubt. Jeder rendert dann eigenständig.
+- **Mehrere Animations-Monitore:** Mehrere Monitore auf „Animation“ sind erlaubt.
+  - **Monitore verbinden (v1.11, Einstellung, Standard an):** Die Animations-Monitore arbeiten zusammen. Ein **Hauptmonitor** (in den Einstellungen wählbar, sonst der Windows-Hauptmonitor) zeigt die gewählte Ansicht samt Player, Esc-Hinweis, Stil-Menü und Namenseinblendung. Die anderen zeigen ergänzend das **Album** (Cover groß mit Titel und Interpret), mit diesen Ausnahmen:
+    - **Ein Wort:** auf allen Monitoren gleich (gespiegelt).
+    - **Sternbild V1/V2:** Die Fläche wird über alle Monitore erweitert; die Sterne liegen auf dem ganzen zusammenhängenden Bereich (nur innerhalb der Monitore, gemäß der Anordnung in Windows).
+  - **Leuchtring:** ein einziger durchgehender Ring entlang der **Außenkontur** aller Animations-Monitore (Anordnung in Windows, physische Pixel); die Kometen wandern von einem Monitor zum nächsten. Wo Monitore aneinanderliegen, leuchtet nichts. Kopf, Schweif und Geschwindigkeit bleiben in Pixeln gleich groß wie bei einem Monitor (Bezug: Umfang des Hauptmonitors).
+  - **Aus:** Jeder Animations-Monitor rendert eigenständig dasselbe mit eigenem Rahmen (Verhalten bis v1.10).
 - **Monitor-Änderungen:** Werden im laufenden Modus Monitore an- oder abgesteckt, werden die Fenster neu aufgebaut.
 - **Bildschirm wach halten:** Während der Modus aktiv ist, verhindern Bildschirmschoner und Energiesparen ein Abschalten (`SetThreadExecutionState`).
 - **Mauszeiger:** in der Cover-Ansicht ausgeblendet, bei Bewegung sofort wieder da.
@@ -217,7 +222,7 @@ Lyrics-Stil „Kassette“ (Taste 7) und zusätzliche Ansicht für Songs ohne Ly
 ### 5.4h Karaoke-Bühne (v1.10)
 Lyrics-Stil „Karaoke“ (Taste 8).
 - Dunkle Bühne mit Boden-Verlauf; von oben ein **Lichtkegel** in der Akzentfarbe, der im Beat aufleuchtet. Aus dem Boden steigen feine **Partikel** in Cover-Farben auf.
-- Die aktuelle Zeile groß, fett und mittig (bei Bedarf verkleinert, damit sie in eine Zeile passt); die gesungenen Wörter **füllen sich von links** mit der Akzentfarbe, das laufende Wort anteilig (Wortzeiten wie §5.4b). Darunter gedimmt die nächste Zeile. Zeilenwechsel mit Feder von unten, instrumentale Lücken als pulsierende Punkte.
+- Die aktuelle Zeile groß, fett und mittig; zu lange Zeilen werden **umgebrochen** (nie mit „…“ abgeschnitten), die Füllung läuft über alle Teilzeilen; die gesungenen Wörter **füllen sich von links** mit der Akzentfarbe, das laufende Wort anteilig (Wortzeiten wie §5.4b). Darunter gedimmt die nächste Zeile. Zeilenwechsel mit Feder von unten, instrumentale Lücken als pulsierende Punkte.
 
 ### 5.4d Schallplatte (v1.6)
 Abwechslung für Songs **ohne Lyrics** (keine gefunden, Werbung oder Lyrics ausgeschaltet).
