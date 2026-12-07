@@ -20,8 +20,10 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 
+mod cassette;
 mod chat;
 mod code;
+mod karaoke;
 mod stars;
 mod vinyl;
 
@@ -132,6 +134,34 @@ pub struct TrackView<'a> {
     pub scale: f32,
     /// 0 = cover, 1 = record (SPEC §5.4d).
     pub vinyl: f32,
+    /// 0 = cover, 1 = cassette (SPEC §5.4g).
+    pub cassette: f32,
+}
+
+/// Current, next and previous lyric line (cassette and karaoke views).
+pub struct LineView<'a> {
+    pub current: &'a str,
+    pub next: &'a str,
+    pub previous: &'a str,
+    /// 0..1 progress of the last line change.
+    pub change: f32,
+    /// Sung words of the current line (fractional).
+    pub revealed: f32,
+    pub gap: bool,
+}
+
+/// Cassette reels: angles (radians) and tape pack radii (relative).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeckView {
+    pub angles: [f32; 2],
+    pub radii: [f32; 2],
+    /// Song position in seconds (counter).
+    pub position: f32,
+    pub playing: bool,
+    /// Level LEDs 0..1 (energy and beat).
+    pub level: f32,
+    /// FWD key flash on a song change 0..1.
+    pub fwd: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -241,6 +271,14 @@ pub struct UiModel<'a> {
     /// One-word view (SPEC §5.4f) and its blend.
     pub one_word: Option<WordView<'a>>,
     pub one_word_mix: f32,
+    /// Lines for cassette/karaoke, reels, beat pulse 0..1, and
+    /// the blends of the three styles (SPEC §5.4g-i).
+    pub line: Option<LineView<'a>>,
+    pub deck: DeckView,
+    pub beat: f32,
+    pub cassette_mix: f32,
+    pub karaoke_mix: f32,
+
     /// The three palette stops in sRGB 0..1 (code view syntax colors).
     pub palette: [[f32; 3]; 3],
     /// Background image (wallpaper or custom) and black dimming 0..1.
@@ -266,6 +304,18 @@ pub struct UiModel<'a> {
     pub standby_title: &'a str,
     pub standby_hint: &'a str,
     pub esc_hint: Option<(&'a str, f32)>,
+    /// Style menu (key 0) and the style name toast (SPEC §4 v1.10).
+    pub style_menu: Option<StyleMenuView<'a>>,
+    pub style_toast: Option<(&'a str, f32)>,
+}
+
+pub struct StyleMenuView<'a> {
+    pub title: &'a str,
+    pub hint: &'a str,
+    pub names: Vec<&'a str>,
+    pub selected: usize,
+    /// The style in use (marked).
+    pub current: usize,
 }
 
 /// Text layouts of the lyric lines of one track, with their heights.
@@ -300,6 +350,9 @@ pub struct UiResources {
     stars: stars::StarFormats,
     corner: vinyl::CornerFormats,
     code: code::CodeRes,
+    /// Cassette and karaoke text (SPEC §5.4g/h).
+    cassette: cassette::CassetteFormats,
+    karaoke: karaoke::KaraokeFormats,
     /// One-word view: big bold word.
     big_word: IDWriteTextFormat,
     big_word_size: f32,
@@ -458,6 +511,8 @@ impl UiResources {
                 stars: stars::StarFormats::new(dwrite, &ui_font, h)?,
                 corner: vinyl::CornerFormats::new(dwrite, &ui_font, h)?,
                 code: code::CodeRes::new(dwrite, ctx, &ui_font, h)?,
+                cassette: cassette::CassetteFormats::new(dwrite, &ui_font)?,
+                karaoke: karaoke::KaraokeFormats::new(dwrite, &ui_font, h)?,
                 big_word: fmt(
                     &ui_font,
                     DWRITE_FONT_WEIGHT_BOLD,
@@ -1265,7 +1320,8 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
                 p.ambient(s, cr, 1.25, 0.55 * a);
             }
             let v = t.vinyl.clamp(0.0, 1.0);
-            let ca = a * (1.0 - v);
+            // Record or cassette replace the cover (SPEC §5.4d/g).
+            let ca = a * (1.0 - v - t.cassette.clamp(0.0, 1.0)).max(0.0);
             p.cover(t.image.map(|i| i.as_ref()), cr, ca);
             p.rounded(
                 cr,
@@ -1275,6 +1331,12 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
             let img = t.image.map(|i| i.as_ref());
             vinyl::draw_record(&p, img, cr, m.spin, m.pause, a * v);
             p.text(t.title, &res.title, l.title, color(1.0, 1.0, 1.0, 0.95 * a));
+            let cs = t.cassette.clamp(0.0, 1.0);
+            if cs > 0.0 {
+                // The cover gives way to the cassette deck (SPEC §5.4g).
+                let pt = player_transform(m, w, h);
+                cassette::draw(&p, m, cassette::fit(cr), t.title, t.artist, a * cs, &pt);
+            }
             p.text(
                 t.artist,
                 &res.artist,
@@ -1332,8 +1394,20 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     } else {
         0.0
     };
-    let idle_a =
-        view * content * (1.0 - chat_mix - stars_mix - chain_mix - code_mix - word_mix).max(0.0);
+    let extra = |on: bool, mix: f32| if on { mix.clamp(0.0, 1.0) } else { 0.0 };
+    let cassette_mix = extra(m.line.is_some(), m.cassette_mix);
+    let karaoke_mix = extra(m.line.is_some(), m.karaoke_mix);
+    let idle_a = view
+        * content
+        * (1.0
+            - chat_mix
+            - stars_mix
+            - chain_mix
+            - code_mix
+            - word_mix
+            - cassette_mix
+            - karaoke_mix)
+            .max(0.0);
     if idle_a > 0.0 {
         let base = cover_transform(m, w, h);
         p.set_transform(&base);
@@ -1354,7 +1428,8 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
                 p.ambient(s, cr, grow, 0.6 * a);
             }
             let v = t.vinyl.clamp(0.0, 1.0);
-            let ca = a * (1.0 - v);
+            // Record or cassette replace the cover (SPEC §5.4d/g).
+            let ca = a * (1.0 - v - t.cassette.clamp(0.0, 1.0)).max(0.0);
             p.cover(t.image.map(|i| i.as_ref()), cr, ca);
             p.rounded(
                 cr,
@@ -1364,6 +1439,11 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
             let img = t.image.map(|i| i.as_ref());
             vinyl::draw_record(&p, img, cr, m.spin, m.pause, a * v);
             vinyl::draw_corner_text(&p, t.title, t.artist, a * v * (1.0 - fa));
+            let cs = t.cassette.clamp(0.0, 1.0);
+            if cs > 0.0 {
+                let box_ = Rect::centered(w / 2.0, h * 0.53, w * 0.7, h * 0.72);
+                cassette::draw(&p, m, cassette::fit(box_), t.title, t.artist, a * cs, &base);
+            }
             let ta = a * fa;
             if ta > 0.0 {
                 let up = |x: Rect| Rect { y: x.y + rise, ..x };
@@ -1415,6 +1495,57 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
     {
         code::draw(&p, m, c, &cover_transform(m, w, h), code_a);
     }
+    // ----- cassette and karaoke (SPEC §5.4g/h) -----
+    let ct = cover_transform(m, w, h);
+    if let Some(l) = &m.line {
+        let a = view * content * cassette_mix;
+        if a > 0.0 {
+            p.set_transform(&ct);
+            let (title, artist) = m.tracks.last().map_or(("", ""), |t| (t.title, t.artist));
+            let r = cassette::fit(Rect::centered(w / 2.0, h * 0.47, w * 0.66, h * 0.62));
+            cassette::draw(&p, m, r, title, artist, a, &ct);
+            // Lyrics below the deck in the normal font (SPEC §5.4g).
+            let y = r.y + r.h + h * 0.035;
+            let c = l.change.clamp(0.0, 1.0);
+            let line_h = layout::lyrics_sizes(h).1 * 1.5;
+            if l.gap {
+                draw_dots(
+                    &p,
+                    w / 2.0 - line_h * 0.3,
+                    y + line_h / 2.0,
+                    line_h * 0.5,
+                    m.time,
+                    a,
+                );
+            } else {
+                let rise = (1.0 - c) * h * 0.015;
+                p.text(
+                    l.previous,
+                    &res.cover_line,
+                    Rect::new(0.0, y - c * h * 0.015, w, line_h),
+                    color(1.0, 1.0, 1.0, 0.95 * (1.0 - c) * a),
+                );
+                p.text(
+                    l.current,
+                    &res.cover_line,
+                    Rect::new(0.0, y + rise, w, line_h),
+                    color(1.0, 1.0, 1.0, 0.95 * c * a),
+                );
+                p.text(
+                    l.next,
+                    &res.cover_next,
+                    Rect::new(0.0, y + line_h, w, line_h * 0.8),
+                    color(1.0, 1.0, 1.0, 0.45 * c * a),
+                );
+            }
+        }
+        let a = view * content * karaoke_mix;
+        if a > 0.0 {
+            karaoke::draw(&p, m, l, &ct, a);
+        }
+    }
+    p.set_transform(&scale_about(1.0, 0.0, 0.0));
+
     // ----- one-word view (SPEC §5.4f) -----
     let word_a = view * content * word_mix;
     let mut clock_rgb = [1.0, 1.0, 1.0];
@@ -1430,6 +1561,19 @@ pub fn draw(ctx: &ID2D1DeviceContext, res: &UiResources, m: &UiModel) {
 
     // ----- clock -----
     draw_clock(&p, m, intro * m.clock.clamp(0.0, 1.0), clock_rgb);
+
+    // ----- style toast and menu (SPEC §4 v1.10) -----
+    if let Some((text, a)) = m.style_toast
+        && a > 0.0
+    {
+        let pill_w = 40.0 + 9.0 * text.chars().count() as f32;
+        let r = Rect::new((w - pill_w) / 2.0, h * 0.105, pill_w, 40.0);
+        p.rounded(r, 20.0, color(0.08, 0.08, 0.1, 0.78 * a));
+        p.text(text, &res.hint, r, color(1.0, 1.0, 1.0, 0.92 * a));
+    }
+    if let Some(menu) = &m.style_menu {
+        draw_style_menu(&p, m, menu);
+    }
 
     // ----- Esc hint -----
     if let Some((text, a)) = m.esc_hint
@@ -1578,4 +1722,45 @@ fn draw_one_word(p: &Painter, m: &UiModel, v: &WordView, alpha: f32) {
         color(r, g, b, alpha),
     );
     p.set_transform(&scale_about(1.0, 0.0, 0.0));
+}
+
+/// Style menu (key 0): a list of all styles, the highlighted one boxed in
+/// the accent color, the one in use marked with a dot.
+fn draw_style_menu(p: &Painter, m: &UiModel, v: &StyleMenuView) {
+    let (w, h) = p.res.size;
+    let row = 42.0;
+    let pw = 360.0f32.min(w * 0.8);
+    let ph = row * v.names.len() as f32 + 96.0;
+    let panel = Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
+    p.rounded(Rect::new(0.0, 0.0, w, h), 0.0, color(0.0, 0.0, 0.0, 0.45));
+    p.rounded(panel, 16.0, color(0.07, 0.07, 0.09, 0.94));
+    let [r, g, b] = m.accent;
+    p.text(
+        v.title,
+        &p.res.hint,
+        Rect::new(panel.x, panel.y + 10.0, pw, 34.0),
+        color(1.0, 1.0, 1.0, 0.6),
+    );
+    for (i, name) in v.names.iter().enumerate() {
+        let y = panel.y + 48.0 + i as f32 * row;
+        let rr = Rect::new(panel.x + 14.0, y, pw - 28.0, row - 6.0);
+        if i == v.selected {
+            p.rounded(rr, 10.0, color(r, g, b, 0.28));
+        }
+        if i == v.current {
+            p.circle(rr.x + 16.0, rr.y + rr.h / 2.0, 4.0, color(r, g, b, 0.95));
+        }
+        p.text(
+            name,
+            &p.res.hint,
+            rr,
+            color(1.0, 1.0, 1.0, if i == v.selected { 1.0 } else { 0.75 }),
+        );
+    }
+    p.text(
+        v.hint,
+        &p.res.hint,
+        Rect::new(panel.x, panel.y + ph - 40.0, pw, 30.0),
+        color(1.0, 1.0, 1.0, 0.45),
+    );
 }

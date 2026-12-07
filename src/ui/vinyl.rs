@@ -51,11 +51,6 @@ impl Turntable {
     }
 }
 
-/// Per-song coin flip: record instead of cover (SPEC §5.4d).
-pub fn roll(random: u64) -> bool {
-    random >> 63 == 1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

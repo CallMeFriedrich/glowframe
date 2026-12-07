@@ -33,7 +33,9 @@ use crate::render::capture::DesktopCapture;
 use crate::render::ui::{
     BubbleKind, ButtonView, ChatBubble, ChatView, CoverLyricsView, LyricsView, TrackView, UiModel,
 };
-use crate::render::ui::{ChainStar, ChainView, CodeView, StarsView, WordView};
+use crate::render::ui::{
+    ChainStar, ChainView, CodeView, DeckView, LineView, StarsView, StyleMenuView, WordView,
+};
 use crate::render::{FrameResult, Gpu, Surface};
 use crate::settings::model::ColorMode;
 use crate::settings::model::{BackgroundMode, Language, LyricsStyle};
@@ -47,6 +49,7 @@ use crate::settings_window::{MonitorInfo, PanelEvent, SettingsWindow};
 use crate::tray::{MenuAction, Tray};
 use crate::ui::anim::Spring;
 use crate::ui::anim::spring_step;
+use crate::ui::cassette::{Deck, pack_radii};
 use crate::ui::chain::{ChainWord, StarChain, chain_words};
 use crate::ui::chat::{ChatThread, reveal_words};
 use crate::ui::clock::{self, ClockFormat, LocalTime};
@@ -54,7 +57,7 @@ use crate::ui::code::{Camera, CameraView, CodeDoc};
 use crate::ui::frame::{FrameAnimator, FrameInputs, FrameState, preset_colors};
 use crate::ui::idle::{IdleScheduler, IdleVariant, WakeGate, wake_distance};
 use crate::ui::layout::{self, Button};
-use crate::ui::vinyl::{self, Turntable};
+use crate::ui::vinyl::Turntable;
 use crate::update::Release;
 
 /// Second Esc must follow within this window (SPEC §4).
@@ -98,16 +101,6 @@ fn monitor_infos(event_loop: &ActiveEventLoop) -> Vec<MonitorInfo> {
 const MOUSE_JITTER: f64 = 2.0;
 
 /// Lyrics style for a digit key 1-9 (main row or numpad, SPEC §4).
-fn digit_style(key: &Key) -> Option<LyricsStyle> {
-    let Key::Character(c) = key else { return None };
-    let mut chars = c.chars();
-    let d = chars.next()?.to_digit(10)?;
-    if chars.next().is_some() {
-        return None;
-    }
-    LyricsStyle::from_digit(d)
-}
-
 fn fmt_time(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}.{}", s / 60, s % 60, d.subsec_millis() / 100)
@@ -122,6 +115,8 @@ fn style_label_key(s: LyricsStyle) -> &'static str {
         LyricsStyle::ConstellationV2 => "settings.style_constellation2",
         LyricsStyle::Code => "settings.style_code",
         LyricsStyle::OneWord => "settings.style_word",
+        LyricsStyle::Cassette => "settings.style_cassette",
+        LyricsStyle::Karaoke => "settings.style_karaoke",
     }
 }
 
@@ -185,6 +180,10 @@ struct TrackDisplay {
     album_key: Option<u64>,
     /// Coin flip of this song: record instead of cover (SPEC §5.4d).
     vinyl: bool,
+    /// This song's roll picked the cassette (SPEC §5.4g).
+    cassette: bool,
+    /// Last cassette blend 0..1 (kept while the track fades out).
+    cassette_mix: f32,
     /// Last record blend 0..1 (kept while the track fades out).
     vinyl_mix: f32,
 }
@@ -212,6 +211,9 @@ struct UiState {
     clock: Spring,
     /// Record view (SPEC §5.4d): cover <-> record blend and platter spin.
     vinyl: Spring,
+    /// Cassette instead of cover (no lyrics) and its reels (SPEC §5.4g).
+    cassette: Spring,
+    deck: Deck,
     turntable: Turntable,
     turntable_at: Instant,
     /// Lyrics available for the focus view (held while loading).
@@ -242,6 +244,8 @@ impl UiState {
             idle_views: IdleScheduler::from_clock(),
             clock: Spring::smooth(1.0, 0.4),
             vinyl: Spring::new(0.0, 0.9, 0.92),
+            cassette: Spring::new(0.0, 0.9, 0.92),
+            deck: Deck::default(),
             turntable: Turntable::default(),
             turntable_at: now,
             focus_lyrics: false,
@@ -291,6 +295,9 @@ struct LyricsUi {
     /// One-word view (SPEC §5.4f): words of the current lyrics and blend.
     words: Option<(u64, Vec<ChainWord>)>,
     word_mix: Spring,
+    /// Cassette and karaoke styles (SPEC §5.4g/h).
+    cassette_mix: Spring,
+    karaoke_mix: Spring,
 }
 
 impl LyricsUi {
@@ -317,6 +324,8 @@ impl LyricsUi {
             code_t: 0.0,
             words: None,
             word_mix: Spring::smooth(0.0, 0.45),
+            cassette_mix: Spring::smooth(0.0, 0.55),
+            karaoke_mix: Spring::smooth(0.0, 0.55),
         }
     }
 }
@@ -349,6 +358,11 @@ struct UiFrame {
     word_mix: f32,
     /// Index of the word shown in the one-word view.
     word: Option<usize>,
+    /// Cassette reels (angles, pack radii) and the three new styles.
+    deck_angles: [f32; 2],
+    deck_radii: [f32; 2],
+    cassette_mix: f32,
+    karaoke_mix: f32,
 }
 
 pub struct App {
@@ -406,6 +420,10 @@ pub struct App {
     update: UpdateView,
     release: Option<Release>,
     update_check_due: Option<Instant>,
+    /// Style menu (key 0) with its highlighted entry, and the name toast
+    /// after a style change by key (SPEC §4 v1.10).
+    style_menu: Option<usize>,
+    style_toast: Option<(LyricsStyle, Instant)>,
     /// Remote control (SPEC §6.6): state for the remotes and the servers.
     remote_state: SharedState,
     web: Option<WebServer>,
@@ -473,6 +491,8 @@ impl App {
             update: UpdateView::Idle,
             release: None,
             update_check_due: Some(now + UPDATE_CHECK_DELAY),
+            style_menu: None,
+            style_toast: None,
             remote_state: SharedState::default(),
             web: None,
             web_error: None,
@@ -722,6 +742,10 @@ impl App {
     }
 
     fn on_escape(&mut self) {
+        // Esc only closes an open style menu (SPEC §4 v1.10).
+        if self.style_menu.take().is_some() {
+            return;
+        }
         let now = Instant::now();
         match self.last_esc {
             Some(t) if now.duration_since(t) <= DOUBLE_ESC => {
@@ -1179,7 +1203,8 @@ impl App {
     fn update_track(&mut self, s: &Session) {
         let key = (s.title.clone(), s.artist.clone(), s.album.clone());
         if self.current.as_ref().map(|t| &t.key) != Some(&key) {
-            let key_for_roll = key.clone();
+            // Songs without lyrics: cover, record or cassette, a third each.
+            let roll = hash_of((&key, SystemTime::now())) % 3;
             let album_key = (!s.album.trim().is_empty() && !s.artist.trim().is_empty())
                 .then(|| hash_of(hd::cache_name(&s.artist, &s.album)));
             tracing::info!(title = %s.display_title(), artist = %s.artist, "track change");
@@ -1191,15 +1216,17 @@ impl App {
                 artist: s.artist.clone(),
                 thumb_key: None,
                 album_key,
-                vinyl: self.args.demo_records
-                    || vinyl::roll(hash_of((&key_for_roll, SystemTime::now()))),
+                vinyl: !self.args.demo_cassettes && (self.args.demo_records || roll == 1),
+                cassette: !self.args.demo_records && (self.args.demo_cassettes || roll == 2),
                 vinyl_mix: 0.0,
+                cassette_mix: 0.0,
             });
             self.track_changed_at = Instant::now();
             self.ui.track.set(0.0);
             // No lyrics for ads (no title/artist) or when disabled (SPEC §5.6).
             let eligible = self.settings.lyrics.enabled
                 && !self.args.demo_records
+                && !self.args.demo_cassettes
                 && !s.title.trim().is_empty()
                 && !s.artist.trim().is_empty();
             self.lyrics.track_changed(self.track_changed_at, eligible);
@@ -1209,6 +1236,11 @@ impl App {
             // The new layer fades in, so its record blend starts settled.
             let vinyl = self.vinyl_target();
             self.ui.vinyl.set(f32::from(u8::from(vinyl)));
+            let cassette = self.cassette_target();
+            self.ui.cassette.set(f32::from(u8::from(cassette)));
+            if let Some(c) = self.current.as_mut() {
+                c.cassette_mix = f32::from(u8::from(cassette));
+            }
             if let Some(c) = self.current.as_mut() {
                 c.vinyl_mix = f32::from(u8::from(vinyl));
             }
@@ -1718,13 +1750,26 @@ impl App {
                 .as_ref()
                 .and_then(|(_, w)| crate::ui::word::current_word(w, pos));
         }
+        let cassette_target = ls.style == LyricsStyle::Cassette && self.ui.focus_lyrics;
+        let karaoke_target = ls.style == LyricsStyle::Karaoke && self.ui.focus_lyrics;
+        let target = |b: bool| f32::from(u8::from(b));
+        let cassette_style_mix = self
+            .lyrics_ui
+            .cassette_mix
+            .update(now, target(cassette_target));
+        let karaoke_mix = self
+            .lyrics_ui
+            .karaoke_mix
+            .update(now, target(karaoke_target));
         let focus_target = variant == IdleVariant::Focus
             && self.ui.focus_lyrics
             && !chat_target
             && !stars_target
             && !chain_target
             && !code_target
-            && !word_target;
+            && !word_target
+            && !cassette_target
+            && !karaoke_target;
         let focus = self.ui.focus.update(now, f32::from(u8::from(focus_target)));
         let clock = self
             .ui
@@ -1742,6 +1787,23 @@ impl App {
         self.ui.turntable_at = now;
         let spinning = self.frame_state() == FrameState::Playing;
         let spin = self.ui.turntable.update(dt, spinning);
+        // Cassette (SPEC §5.4g): packs follow the song progress.
+        let cassette_alt = self.ui.cassette.update(now, target(self.cassette_target()));
+        if let Some(c) = self.current.as_mut() {
+            c.cassette_mix = cassette_alt;
+        }
+        let progress = self
+            .media
+            .session
+            .as_ref()
+            .map_or(0.5, |s| match s.clock.duration() {
+                Some(d) if !d.is_zero() => {
+                    s.clock.position(SystemTime::now()).as_secs_f32() / d.as_secs_f32()
+                }
+                _ => 0.5,
+            });
+        let deck_radii = pack_radii(progress);
+        let deck_angles = self.ui.deck.update(dt, spinning, deck_radii);
 
         UiFrame {
             view,
@@ -1767,6 +1829,10 @@ impl App {
             code_cam,
             word_mix,
             word,
+            deck_angles,
+            deck_radii,
+            cassette_mix: cassette_style_mix,
+            karaoke_mix,
         }
     }
 
@@ -1962,6 +2028,71 @@ impl App {
             gap: frame.line_state.is_some_and(|s| s.gap),
             alpha: alpha.clamp(0.0, 1.0),
         })
+    }
+
+    /// Style keys (SPEC §4 v1.10): 1-9 direct, arrows browse, 0 opens the
+    /// menu. Returns whether the key was used.
+    fn style_key(&mut self, key: &Key, repeat: bool) -> bool {
+        let digit = match key {
+            Key::Character(c) if c.chars().count() == 1 => {
+                c.chars().next().and_then(|ch| ch.to_digit(10))
+            }
+            _ => None,
+        };
+        let n = LyricsStyle::ALL.len();
+        if let Some(sel) = self.style_menu {
+            let pick = |i: usize| LyricsStyle::ALL[i % n];
+            match key {
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+                    self.style_menu = Some((sel + n - 1) % n);
+                }
+                Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+                    self.style_menu = Some((sel + 1) % n);
+                }
+                Key::Named(NamedKey::Enter) if !repeat => {
+                    self.style_menu = None;
+                    self.choose_style(pick(sel));
+                }
+                _ if repeat => return false,
+                _ => match digit {
+                    Some(0) => self.style_menu = None,
+                    Some(d) => {
+                        if let Some(s) = LyricsStyle::from_digit(d) {
+                            self.style_menu = None;
+                            self.choose_style(s);
+                        }
+                    }
+                    None => return false,
+                },
+            }
+            return true;
+        }
+        match key {
+            Key::Named(NamedKey::ArrowLeft) => {
+                self.choose_style(self.settings.lyrics.style.step(-1))
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                self.choose_style(self.settings.lyrics.style.step(1))
+            }
+            _ if repeat => return false,
+            _ => match digit {
+                Some(0) => {
+                    self.style_menu = Some(crate::remote::style_index(self.settings.lyrics.style));
+                }
+                Some(d) => match LyricsStyle::from_digit(d) {
+                    Some(s) => self.choose_style(s),
+                    None => return false,
+                },
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// Selects a style by key and shows its name briefly.
+    fn choose_style(&mut self, style: LyricsStyle) {
+        self.select_lyrics_style(style);
+        self.style_toast = Some((style, Instant::now()));
     }
 
     /// Tab in the one-word view: cover colors <-> own pair (saved).
@@ -2183,6 +2314,11 @@ impl App {
         self.current.as_ref().is_some_and(|c| c.vinyl) && self.lyrics.missing()
     }
 
+    /// Cassette instead of cover, like the record (SPEC §5.4g).
+    fn cassette_target(&self) -> bool {
+        self.current.as_ref().is_some_and(|c| c.cassette) && self.lyrics.missing()
+    }
+
     fn track_view<'a>(&'a self, t: &'a TrackDisplay, alpha: f32, scale: f32) -> TrackView<'a> {
         let thumb = t.thumb_key.and_then(|k| self.thumbs.get(&k));
         let hd = t.album_key.and_then(|k| self.hd_images.get(&k));
@@ -2194,7 +2330,42 @@ impl App {
             alpha,
             scale,
             vinyl: t.vinyl_mix,
+            cassette: t.cassette_mix,
         }
+    }
+
+    /// Current, next and previous line for the cassette and karaoke views.
+    fn line_view(&self, frame: &UiFrame) -> Option<LineView<'_>> {
+        if frame.cassette_mix + frame.karaoke_mix <= 0.0 {
+            return None;
+        }
+        let l = self.lyrics.lyrics()?;
+        let st = frame.line_state?;
+        let text = |i: Option<usize>| {
+            i.and_then(|i| l.lines.get(i))
+                .map_or("", |x| x.text.as_str())
+        };
+        let next = st.current.map_or(0, |i| i + 1).min(l.lines.len());
+        let next = l.lines[next..]
+            .iter()
+            .find(|x| !x.text.trim().is_empty())
+            .map_or("", |x| x.text.as_str());
+        let revealed = match (st.current, frame.lyrics_pos) {
+            (Some(i), Some(pos)) => {
+                let line = &l.lines[i];
+                let dur = l.lines.get(i + 1).map(|n| n.time.saturating_sub(line.time));
+                reveal_words(&line.text, pos.saturating_sub(line.time), dur)
+            }
+            _ => 0.0,
+        };
+        Some(LineView {
+            current: text(st.current),
+            next,
+            previous: text(self.lyrics_ui.prev_line),
+            change: frame.line_change,
+            revealed,
+            gap: st.gap,
+        })
     }
 
     /// One-word view model (SPEC §5.4f): the word and its colors.
@@ -2359,6 +2530,28 @@ impl App {
             code_mix: frame.code_mix,
             one_word: self.word_view(&frame, now),
             one_word_mix: frame.word_mix,
+            line: self.line_view(&frame),
+            deck: DeckView {
+                angles: frame.deck_angles,
+                radii: frame.deck_radii,
+                position: self
+                    .media
+                    .session
+                    .as_ref()
+                    .map_or(0.0, |s| s.clock.position(SystemTime::now()).as_secs_f32()),
+                playing: state == FrameState::Playing,
+                level: if state == FrameState::Playing {
+                    (energy * 0.75 + since_beat.map_or(0.0, |s| (-s / 0.18).exp()) * 0.45)
+                        .clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                fwd: (1.0 - frame.track_t).clamp(0.0, 1.0),
+            },
+            beat: since_beat.map_or(0.0, |s| (-s / 0.18).exp()),
+            cassette_mix: frame.cassette_mix,
+            karaoke_mix: frame.karaoke_mix,
+
             palette: self.palette_srgb(now),
             background: self.background_image.as_ref(),
             live_background: self
@@ -2381,6 +2574,21 @@ impl App {
             standby_title: self.i18n.t("fullscreen.waiting"),
             standby_hint: self.i18n.t("fullscreen.esc_esc"),
             esc_hint: (hint_alpha > 0.0).then(|| (self.i18n.t("fullscreen.esc_again"), hint_alpha)),
+            style_menu: self.style_menu.map(|selected| StyleMenuView {
+                title: self.i18n.t("fullscreen.style_menu"),
+                hint: self.i18n.t("fullscreen.style_menu_hint"),
+                names: LyricsStyle::ALL
+                    .iter()
+                    .map(|s| self.i18n.t(style_label_key(*s)))
+                    .collect(),
+                selected,
+                current: crate::remote::style_index(self.settings.lyrics.style),
+            }),
+            style_toast: self.style_toast.and_then(|(s, t)| {
+                let e = now.saturating_duration_since(t).as_secs_f32();
+                let a = (e / 0.12).min(1.0) * ((1.6 - e) / 0.4).clamp(0.0, 1.0);
+                (a > 0.0).then(|| (self.i18n.t(style_label_key(s)), a))
+            }),
         };
 
         let (Some(gpu), Some(w)) = (&self.gpu, self.windows.iter().find(|w| w.id() == id)) else {
@@ -2515,13 +2723,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
-                    && !event.repeat
-                    && digit_style(&event.logical_key).is_some() =>
-            {
-                if let Some(style) = digit_style(&event.logical_key) {
-                    self.select_lyrics_style(style);
-                }
-            }
+                    && self.style_key(&event.logical_key, event.repeat) => {}
             #[cfg(debug_assertions)]
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>

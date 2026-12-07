@@ -15,6 +15,8 @@ pub struct CliArgs {
     pub demo: bool,
     /// Demo without lyrics where every song shows the record (SPEC §5.4d).
     pub demo_records: bool,
+    /// Demo without lyrics where every song shows the cassette (§5.4g).
+    pub demo_cassettes: bool,
     /// Log filter, e.g. `info`, `debug`, `glowframe=trace`.
     pub log_level: Option<String>,
 }
@@ -43,6 +45,10 @@ impl CliArgs {
                 "--demo-records" => {
                     out.demo = true;
                     out.demo_records = true;
+                }
+                "--demo-cassettes" => {
+                    out.demo = true;
+                    out.demo_cassettes = true;
                 }
                 "--exit-after" => match inline.or_else(|| it.next()) {
                     Some(v) => match v.trim().parse::<f64>() {

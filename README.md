@@ -31,10 +31,13 @@ beat, with a player view, a large cover view and line-synced lyrics.
   flies back to the chorus when it repeats and sometimes looks at the code
   from the side, and **6** one word, a single big word at a time on a
   full-screen background in the inverted color, switching hard with every
-  word. *Photosensitivity warning:* this style flashes the whole screen
-  several times per second.
-- **Record:** for songs without lyrics, every other song (at random) shows a
-  spinning vinyl record with the cover as its label instead of the cover.
+  word (*photosensitivity warning:* this style flashes the whole screen
+  several times per second), **7** cassette, a tape deck whose counter shows
+  the song time, level LEDs bounce with the beat and the tape winds from left
+  to right as the song plays, with the lyrics below, and **8** karaoke, a stage
+  with a light cone pulsing to the beat where the sung words fill with color.
+- **Without lyrics:** each song shows the cover, a spinning vinyl record or
+  the cassette deck (picked at random per song).
 - **Backgrounds:** black, your Windows wallpaper, your own image (at least
   2560×1440) or real transparency, with adjustable dimming; optionally keep the
   taskbar visible.
@@ -116,8 +119,9 @@ Install the new version over the old one (installer) or replace
    double-clicking the tray icon, or via right-click → **Start**.
 4. Move the mouse to see the player and its controls. After 5 seconds without
    movement the cover view appears.
-5. Press **1**–**6** to switch the lyrics style (classic, messages,
-   constellation, constellation V2, code, one word). In the one-word style,
+5. Press **1**–**8** to switch the lyrics style (classic, messages,
+   constellation, constellation V2, code, one word, cassette, karaoke),
+   **←/→** to browse through them, or **0** for a menu. In the one-word style,
    **Tab** cycles the colors: cover colors → your own pair → two cover colors.
 6. Press **Esc twice** (or Ctrl+Alt+L again) to leave the fullscreen mode.
 
@@ -138,7 +142,7 @@ the fullscreen mode is running, and are saved automatically.
 | Monitors | Per monitor: **Animation** (frame and player), **Black**, or **Free** (not covered). Default: primary monitor animation, others black |
 | View | Time until the cover view (2–60 s), show date and time on/off |
 | Frame | Brightness, width, rotation speed, beat reaction (0 % turns the beat off), color mode (cover colors or a fixed palette: Neon Pink, Ocean, Sunset, Mono, custom colors) |
-| Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |
+| Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word/cassette/karaoke), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |
 | Cover | Load HD covers |
 | Auto mode | On/off, which styles it picks from |
 | Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI) |

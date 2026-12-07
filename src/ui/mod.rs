@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod auto;
+pub mod cassette;
 pub mod chain;
 pub mod chat;
 pub mod clock;

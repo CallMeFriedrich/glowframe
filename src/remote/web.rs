@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(c, Some(RemoteCommand::ToggleShow));
         let (_, c) = route("POST", "/api/cmd?t=abc&c=auto&v=on", "abc", &state());
         assert_eq!(c, Some(RemoteCommand::Auto(true)));
-        let (r, c) = route("POST", "/api/cmd?t=abc&c=style&v=9", "abc", &state());
+        let (r, c) = route("POST", "/api/cmd?t=abc&c=style&v=10", "abc", &state());
         assert_eq!((r.status, c), (400, None));
         // Commands only by POST.
         let (r, c) = route("GET", "/api/cmd?t=abc&c=auto&v=on", "abc", &state());

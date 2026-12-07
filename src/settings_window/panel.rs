@@ -318,6 +318,16 @@ pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec
                                 LyricsStyle::OneWord,
                                 i18n.t("settings.style_word"),
                             );
+                            ui.radio_value(
+                                &mut l.style,
+                                LyricsStyle::Cassette,
+                                i18n.t("settings.style_cassette"),
+                            );
+                            ui.radio_value(
+                                &mut l.style,
+                                LyricsStyle::Karaoke,
+                                i18n.t("settings.style_karaoke"),
+                            );
                         });
                         // Constellation V2: words visible at once (5-40).
                         ui.horizontal(|ui| {
@@ -394,6 +404,8 @@ pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec
                             ),
                             (LyricsStyle::Code, "settings.style_code"),
                             (LyricsStyle::OneWord, "settings.style_word"),
+                            (LyricsStyle::Cassette, "settings.style_cassette"),
+                            (LyricsStyle::Karaoke, "settings.style_karaoke"),
                         ] {
                             let mut on = s.auto.styles.contains(&style);
                             if ui.checkbox(&mut on, i18n.t(key)).changed() {

@@ -72,7 +72,9 @@ Vorbild: das Instagram-Reel mit „Lumn“ und dem Song „Flashing Lights“. D
 - **Alternativen:** der Hotkey oder Tray → Stoppen.
 
 ### Zifferntasten 1–9 (v1.5, ersetzt Taste F aus v1.3)
-- Wählen im laufenden Modus den Lyrics-Stil direkt: **1** Klassisch, **2** Nachrichten (§5.4b), **3** Sternbild (§5.4c), **4** Sternbild V2 (§5.4c2), **5** Code (§5.4e), **6** Ein Wort (§5.4f). Weitere Stile bekommen die nächsten Ziffern bis 9; unbelegte Ziffern tun nichts.
+- Wählen im laufenden Modus den Lyrics-Stil direkt: **1** Klassisch, **2** Nachrichten (§5.4b), **3** Sternbild (§5.4c), **4** Sternbild V2 (§5.4c2), **5** Code (§5.4e), **6** Ein Wort (§5.4f), **7** Kassette (§5.4g), **8** Karaoke (§5.4h).
+- **Pfeiltasten links/rechts (v1.10):** blättern durch alle Stile, auch über 9 hinaus; der Name des neuen Stils wird kurz oben eingeblendet.
+- **Taste 0 (v1.10):** öffnet in der Show ein Auswahl-Menü mit allen Stilen (Pfeil hoch/runter, Enter wählt, 0 oder Esc schließt; Esc schließt dabei nur das Menü). Weitere Stile bekommen die nächsten Ziffern bis 9; unbelegte Ziffern tun nichts.
 - Die Wahl wird gespeichert und ist auch in den Einstellungen änderbar (§7).
 
 ### Einzelinstanz
@@ -202,9 +204,24 @@ Lyrics-Stil „Ein Wort“ (Taste 6): Ruhe-Ansicht, nur mit synchronisierten Lyr
 - **Wechsel:** harter Schnitt bei jedem Wort, ohne Begrenzung der Wechselrate (Wunsch des Projektinhabers; Hinweis zu Lichtempfindlichkeit im README).
 - Die Uhrzeile bleibt oben, in der Wortfarbe. Instrumentale Lücken: pulsierende Punkte in der aktuellen Wortfarbe.
 
+### 5.4g Kassette (v1.10)
+Lyrics-Stil „Kassette“ (Taste 7) und zusätzliche Ansicht für Songs ohne Lyrics. Optik nach der Vorlage des Projektinhabers (Kassettendeck in der Frontansicht).
+- **Deck:** helles Metallgehäuse, links das dunkle Kassettenfach mit Schriftzug „TAPEDECK“, Tonkopf („HEAD-01“) mit Kabeln, Andruckrollen; darin eine transparente graue Kassette mit Schrauben und weißen Zahnrädern.
+- **Etikett** (weiß, kein Cover): Songtitel groß in Akzentfarbe, rechts „Side A“, rote Linie, darunter der Interpret in Sperrschrift; unten rechts „TYPE II“. Dazwischen das Bandfenster mit zwei Spulen: Das Band wandert **passend zum Song-Fortschritt** von links nach rechts, die Zahnräder drehen sich bei konstanter Bandgeschwindigkeit (kleinerer Wickel schneller) und stehen bei Pause (kurzes Aus- und Anlaufen).
+- **Tasten oben** (STOP, PLAY, FWD, REW) zeigen den Zustand: PLAY gedrückt beim Abspielen, STOP gedrückt bei Pause, FWD leuchtet beim Songwechsel kurz. Nicht klickbar.
+- **Rechtes Feld:** COUNTER mit der Songposition als rote 7-Segment-Anzeige, Pegel-LEDs (gelb, oben rot), die mit Beat und Energie ausschlagen, PLAY-LED (an beim Abspielen).
+- Keine Lautstärke, keine Titelliste. Die Akzentfarbe kommt vom Cover.
+- **Lyrics** stehen in normaler Schrift **unter dem Deck**: aktuelle Zeile, darunter gedimmt die nächste.
+- **Ohne Lyrics:** Der Wurf pro Song (§5.4d) verteilt auf Cover, Schallplatte und Kassette zu je einem Drittel; dann steht das Deck ohne Lyrics-Zeilen. In der Player-Ansicht steht das Deck an Stelle des Covers (auf dessen Breite).
+
+### 5.4h Karaoke-Bühne (v1.10)
+Lyrics-Stil „Karaoke“ (Taste 8).
+- Dunkle Bühne mit Boden-Verlauf; von oben ein **Lichtkegel** in der Akzentfarbe, der im Beat aufleuchtet. Aus dem Boden steigen feine **Partikel** in Cover-Farben auf.
+- Die aktuelle Zeile groß, fett und mittig (bei Bedarf verkleinert, damit sie in eine Zeile passt); die gesungenen Wörter **füllen sich von links** mit der Akzentfarbe, das laufende Wort anteilig (Wortzeiten wie §5.4b). Darunter gedimmt die nächste Zeile. Zeilenwechsel mit Feder von unten, instrumentale Lücken als pulsierende Punkte.
+
 ### 5.4d Schallplatte (v1.6)
 Abwechslung für Songs **ohne Lyrics** (keine gefunden, Werbung oder Lyrics ausgeschaltet).
-- **Wurf:** einmal pro Song 50:50, ob statt des Covers die Schallplatte gezeigt wird. Kein Wechsel mitten im Song; nur wenn sich die Lyrics-Suche zu Songbeginn als erfolglos herausstellt, morpht das Cover einmal weich zur Platte. Keine Einstellung.
+- **Wurf:** einmal pro Song, ob statt des Covers die Schallplatte gezeigt wird (seit v1.10: Cover, Schallplatte, Kassette je ein Drittel, §5.4g). Kein Wechsel mitten im Song; nur wenn sich die Lyrics-Suche zu Songbeginn als erfolglos herausstellt, morpht das Cover einmal weich zur Platte. Keine Einstellung.
 - **Optik:** schwarzes Vinyl mit feinen Rillen, zwei Rillen-Pausen und einem stehenden Lichtreflex. Das Albumcover ist rund ausgeschnitten das Label in der Mitte, mit Mittelloch und Ambient-Glow wie beim Cover.
 - **Drehung:** 33⅓ U/min (eine Umdrehung in 1,8 s), sichtbar am Label. Bei Pause läuft die Platte über einige Sekunden langsam aus; bei Play läuft sie in unter einer Sekunde wieder an.
 - **Player-Ansicht:** Die Platte ersetzt das Cover in gleicher Größe; alles andere bleibt.
@@ -347,7 +364,7 @@ Beide Wege sind einzeln in den Einstellungen ein- und ausschaltbar, **Standard a
 | Lyrics | Lyrics anzeigen | an/aus (Hauptschalter) | an |
 | Lyrics | In Player-Ansicht | an/aus | an |
 | Lyrics | In Cover-Ansicht | an/aus | an |
-| Lyrics | Stil (v1.3/v1.5, auch per Zifferntaste 1–9) | Klassisch / Nachrichten / Sternbild / Sternbild V2 / Code / Ein Wort | Klassisch |
+| Lyrics | Stil (v1.3/v1.5, auch per Zifferntaste 1–9) | Klassisch / Nachrichten / Sternbild / Sternbild V2 / Code / Ein Wort / Kassette / Karaoke | Klassisch |
 | Lyrics (erweitert) | Versatz | −2000 … +2000 ms | 0 |
 | Cover | HD-Cover laden | an/aus | an |
 | Automodus (v1.9) | Automodus / Stile | an/aus; Häkchen pro Stil | aus; alle außer „Ein Wort“ |

@@ -112,7 +112,10 @@ impl Default for FrameSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LyricsStyle {
+    /// `newspaper` was a short-lived style (v1.10 preview); it loads as
+    /// classic so such settings files keep working.
     #[default]
+    #[serde(alias = "newspaper")]
     Classic,
     Messages,
     Constellation,
@@ -124,18 +127,31 @@ pub enum LyricsStyle {
     /// One word at a time on inverted colors (SPEC §5.4f).
     #[serde(rename = "word")]
     OneWord,
+    /// Cassette with the lyrics on its label (SPEC §5.4g).
+    Cassette,
+    /// Karaoke stage (SPEC §5.4h).
+    Karaoke,
 }
 
 impl LyricsStyle {
     /// In key order: digit 1 selects `ALL[0]` and so on (SPEC §4).
-    pub const ALL: [LyricsStyle; 6] = [
+    pub const ALL: [LyricsStyle; 8] = [
         LyricsStyle::Classic,
         LyricsStyle::Messages,
         LyricsStyle::Constellation,
         LyricsStyle::ConstellationV2,
         LyricsStyle::Code,
         LyricsStyle::OneWord,
+        LyricsStyle::Cassette,
+        LyricsStyle::Karaoke,
     ];
+
+    /// Neighbour in key order for the arrow keys (wraps around).
+    pub fn step(self, delta: isize) -> Self {
+        let n = Self::ALL.len() as isize;
+        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as isize;
+        Self::ALL[(i + delta).rem_euclid(n) as usize]
+    }
 
     pub fn from_digit(d: u32) -> Option<Self> {
         (1..=9)
@@ -453,7 +469,14 @@ mod tests {
         );
         assert_eq!(LyricsStyle::from_digit(5), Some(LyricsStyle::Code));
         assert_eq!(LyricsStyle::from_digit(6), Some(LyricsStyle::OneWord));
-        assert_eq!(LyricsStyle::from_digit(7), None);
+        assert_eq!(LyricsStyle::from_digit(8), Some(LyricsStyle::Karaoke));
+        assert_eq!(LyricsStyle::from_digit(9), None);
+        assert_eq!(LyricsStyle::Classic.step(-1), LyricsStyle::Karaoke);
+        assert_eq!(LyricsStyle::Karaoke.step(1), LyricsStyle::Classic);
+        // The removed newspaper style loads as classic.
+        let old: LyricsStyle = serde_json::from_str("\"newspaper\"").unwrap();
+        assert_eq!(old, LyricsStyle::Classic);
+        assert_eq!(LyricsStyle::Code.step(1), LyricsStyle::OneWord);
         assert_eq!(LyricsStyle::from_digit(0), None);
         let mut s = s;
         s.background.dim = 200;
