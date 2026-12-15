@@ -1752,7 +1752,7 @@ impl App {
             if let Some(doc) = &self.lyrics_ui.code {
                 let focus = doc.focus(self.lyrics_ui.code_t);
                 // The editor panel is a little wider than the screen ratio.
-                let aspect = self.chain_aspect() * 1.12;
+                let aspect = self.main_aspect() * 1.12;
                 code_cam = Some(self.lyrics_ui.code_cam.update(now, doc.id, focus, aspect));
             }
         }
@@ -2006,13 +2006,22 @@ impl App {
         })
     }
 
-    /// Aspect ratio for placing chain stars: the first animation monitor.
+    /// Aspect ratio of the star canvas: all linked monitors together.
+    /// Views on one monitor need [`Self::main_aspect`] instead.
     fn chain_aspect(&self) -> f32 {
-        if let Some(l) = &self.linked {
-            return l.union.2 as f32 / l.union.3 as f32;
+        match &self.linked {
+            Some(l) => l.union.2 as f32 / l.union.3 as f32,
+            None => self.main_aspect(),
         }
+    }
+
+    /// Aspect ratio of the monitor showing the view: the main one of linked
+    /// monitors, otherwise the first animation monitor.
+    fn main_aspect(&self) -> f32 {
+        let main = self.linked.as_ref().map(|l| l.main);
         self.windows
             .iter()
+            .filter(|w| main.is_none_or(|id| w.id() == id))
             .find_map(|w| w.surface.as_ref())
             .map_or(16.0 / 9.0, |s| {
                 let (w, h) = s.size_dip();

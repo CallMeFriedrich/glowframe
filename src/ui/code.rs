@@ -908,6 +908,36 @@ mod tests {
         assert!(texts(&d).contains(&"    sing(\"say 'hi' now\");"));
     }
 
+    /// The typed text stays in the frame. `aspect` must be the one of the
+    /// monitor showing the code: with the width of two linked monitors the
+    /// camera moved too far right (v0.1.11).
+    #[test]
+    fn cursor_and_line_numbers_stay_in_frame() {
+        let aspect = 16.0 / 9.0 * 1.12;
+        let half = FOLLOW_LINES * aspect * COLS_PER_LINE * 0.5;
+        let settled = |col: f32, aspect: f32| {
+            let mut c = Camera::default();
+            let f = Focus {
+                line: 3,
+                col,
+                section: 0,
+                replay: None,
+            };
+            c.update(Instant::now(), 1, f, aspect).x
+        };
+        for col in [0.0, 10.0, 25.0, 45.0, 80.0] {
+            let x = settled(col, aspect);
+            assert!(
+                (x - half..=x + half).contains(&col),
+                "col {col}, camera {x}"
+            );
+        }
+        // Short lines: the line numbers are at the left edge.
+        assert!((settled(0.0, aspect) - half + GUTTER).abs() < 1e-3);
+        // Twice the width loses the start of the line.
+        assert!(settled(0.0, aspect * 2.0) - half > 0.0);
+    }
+
     #[test]
     fn camera_flies_far_and_swipes_near() {
         let d = doc();
