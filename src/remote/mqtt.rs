@@ -1,8 +1,9 @@
 //! Home Assistant via MQTT (SPEC §6.6): a minimal MQTT 3.1.1 client
 //! (QoS 0, keepalive, last will, reconnect) that announces Glowframe with
-//! MQTT discovery as a device with a style select, two switches and two
-//! color sensors.
+//! MQTT discovery as one device. Which entities exist and what commands do
+//! is decided in `entities`.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,14 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{RemoteCommand, RemoteState, SharedState, lamp_color, read, style_index};
-use crate::settings::model::LyricsStyle;
+use super::entities::Entity;
+use super::{RemoteCommand, SharedState, read};
 
 const KEEPALIVE: u16 = 60;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const DISCOVERY: &str = "homeassistant";
-/// Topics of the main and secondary color.
-const COLOR_KEYS: [&str; 2] = ["color_main", "color_second"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MqttStatus {
@@ -27,7 +26,7 @@ pub enum MqttStatus {
     Failed(String),
 }
 
-/// Connection settings and the localized entity names.
+/// Connection settings.
 #[derive(Debug, Clone)]
 pub struct MqttConfig {
     pub host: String,
@@ -35,11 +34,6 @@ pub struct MqttConfig {
     pub user: String,
     pub password: String,
     pub device_id: String,
-    pub name_style: String,
-    pub name_show: String,
-    pub name_auto: String,
-    pub name_color_main: String,
-    pub name_color_second: String,
 }
 
 pub struct MqttClient {
@@ -174,15 +168,11 @@ fn session(
     *backoff = Duration::from_secs(2);
     tracing::info!(host = %cfg.host, "MQTT connected");
 
-    let topics = [
-        format!("{b}/style/set"),
-        format!("{b}/show/set"),
-        format!("{b}/auto/set"),
-        format!("{DISCOVERY}/status"),
-    ];
+    let topics = [format!("{b}/+/set"), format!("{DISCOVERY}/status")];
     write(&mut stream, &subscribe_packet(1, &topics))?;
-    let mut last: Option<RemoteState> = None;
-    announce(&mut stream, cfg, &read(state))?;
+    let mut entities = read(state).entities;
+    let mut sent = Sent::new();
+    publish(&mut stream, cfg, &entities, &mut sent)?;
     write(&mut stream, &publish_packet(&avail, b"online", true))?;
     let mut last_sent = Instant::now();
     let mut last_heard = Instant::now();
@@ -193,17 +183,10 @@ fn session(
             let _ = write(&mut stream, &[0xE0, 0x00]);
             return Ok(());
         }
-        let now_state = read(state);
-        if last.as_ref() != Some(&now_state) {
-            // Options changed (language): announce again.
-            if last
-                .as_ref()
-                .is_some_and(|l| l.style_names != now_state.style_names)
-            {
-                announce(&mut stream, cfg, &now_state)?;
-            }
-            publish_state(&mut stream, &b, &now_state)?;
-            last = Some(now_state.clone());
+        let now = read(state).entities;
+        if now != entities {
+            entities = now;
+            publish(&mut stream, cfg, &entities, &mut sent)?;
             last_sent = Instant::now();
         }
         if last_sent.elapsed() >= PING_EVERY {
@@ -214,7 +197,11 @@ fn session(
             return Err("broker stopped answering".into());
         }
         fill(&mut stream, &mut buf)?;
-        while let Some((kind, body)) = take_packet(&mut buf) {
+        loop {
+            let retained = buf.first().is_some_and(|b| b & 1 != 0);
+            let Some((kind, body)) = take_packet(&mut buf) else {
+                break;
+            };
             last_heard = Instant::now();
             if kind != 3 {
                 continue;
@@ -225,13 +212,17 @@ fn session(
             if topic == format!("{DISCOVERY}/status") {
                 // Home Assistant restarted: announce again.
                 if payload == b"online" {
-                    announce(&mut stream, cfg, &now_state)?;
-                    publish_state(&mut stream, &b, &now_state)?;
+                    sent.clear();
+                    publish(&mut stream, cfg, &entities, &mut sent)?;
                     write(&mut stream, &publish_packet(&avail, b"online", true))?;
                 }
                 continue;
             }
-            if let Some(cmd) = command_from(&b, &topic, &payload, &now_state.style_names) {
+            // A stored command would run again on every connection.
+            if retained {
+                continue;
+            }
+            if let Some(cmd) = command_from(&b, &topic, &payload) {
                 tracing::info!(?cmd, "MQTT command");
                 send(cmd);
             }
@@ -257,142 +248,84 @@ fn fill(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<(), String> {
     }
 }
 
-fn publish_state(stream: &mut TcpStream, b: &str, s: &RemoteState) -> Result<(), String> {
-    let style = s
-        .style_names
-        .get(style_index(s.style))
-        .cloned()
-        .unwrap_or_default();
-    let on = |v: bool| if v { &b"ON"[..] } else { &b"OFF"[..] };
-    write(
-        stream,
-        &publish_packet(&format!("{b}/style"), style.as_bytes(), true),
-    )?;
-    write(
-        stream,
-        &publish_packet(&format!("{b}/show"), on(s.show), true),
-    )?;
-    write(
-        stream,
-        &publish_packet(&format!("{b}/auto"), on(s.auto), true),
-    )?;
-    for (i, key) in COLOR_KEYS.iter().enumerate() {
-        let payload = color_payload(s.colors.map(|c| c[i]));
-        write(
-            stream,
-            &publish_packet(&format!("{b}/{key}"), payload.as_bytes(), true),
-        )?;
+/// Last sent discovery payload and state per entity key.
+type Sent = HashMap<String, (String, Option<String>)>;
+
+/// Sends discovery and state of everything that changed since `sent`.
+/// Entities that disappear (monitor unplugged) stay in Home Assistant, so
+/// automations with them keep working when they return.
+fn publish(
+    stream: &mut TcpStream,
+    cfg: &MqttConfig,
+    entities: &[Entity],
+    sent: &mut Sent,
+) -> Result<(), String> {
+    let b = base(cfg);
+    for e in entities {
+        let (topic, config) = discovery(cfg, e);
+        let old = sent.get(&e.key);
+        let new_config = old.is_none_or(|(c, _)| *c != config);
+        if new_config {
+            write(stream, &publish_packet(&topic, config.as_bytes(), true))?;
+        }
+        if let Some(state) = &e.state
+            && (new_config || old.is_none_or(|(_, s)| s.as_ref() != Some(state)))
+        {
+            write(
+                stream,
+                &publish_packet(&format!("{b}/{}", e.key), state.as_bytes(), true),
+            )?;
+        }
+        sent.insert(e.key.clone(), (config, e.state.clone()));
     }
     Ok(())
 }
 
-/// JSON of a color sensor: the state (`hex`) and its attributes. `null`
-/// makes the sensor "unknown" in Home Assistant.
-fn color_payload(color: Option<[u8; 3]>) -> String {
-    serde_json::json!({
-        "hex": color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}")),
-        "rgb_color": color,
-        "lamp_rgb_color": color.map(lamp_color),
-    })
-    .to_string()
-}
-
-/// MQTT discovery: one select, two switches and two sensors on one device.
-fn announce(stream: &mut TcpStream, cfg: &MqttConfig, s: &RemoteState) -> Result<(), String> {
-    for (topic, payload) in discovery(cfg, &s.style_names) {
-        write(stream, &publish_packet(&topic, payload.as_bytes(), true))?;
-    }
-    Ok(())
-}
-
-/// Discovery topics and payloads (pure, for tests).
-pub fn discovery(cfg: &MqttConfig, style_names: &[String]) -> Vec<(String, String)> {
+/// Discovery topic and payload of an entity (pure, for tests).
+pub fn discovery(cfg: &MqttConfig, e: &Entity) -> (String, String) {
     let b = base(cfg);
     let id = &cfg.device_id;
-    let device = serde_json::json!({
+    let (component, key) = (e.component, &e.key);
+    let topic = format!("{b}/{key}");
+    let mut c = e.config.clone();
+    c["unique_id"] = format!("glowframe_{id}_{key}").into();
+    // Older Home Assistant versions read `object_id`, newer ones
+    // `default_entity_id`.
+    c["object_id"] = format!("glowframe_{key}").into();
+    c["default_entity_id"] = format!("{component}.glowframe_{key}").into();
+    c["availability_topic"] = format!("{b}/availability").into();
+    if e.command {
+        c["command_topic"] = format!("{topic}/set").into();
+    }
+    if e.attributes {
+        c["json_attributes_topic"] = topic.clone().into();
+    }
+    if e.state.is_some() {
+        c["state_topic"] = topic.into();
+    }
+    c["device"] = serde_json::json!({
         "identifiers": [format!("glowframe_{id}")],
         "name": "Glowframe",
         "manufacturer": "Glowframe",
         "model": "Glowframe",
         "sw_version": env!("CARGO_PKG_VERSION"),
     });
-    let common = |key: &str, name: &str, icon: &str| {
-        serde_json::json!({
-            "name": name,
-            "unique_id": format!("glowframe_{id}_{key}"),
-            "object_id": format!("glowframe_{key}"),
-            "icon": icon,
-            "command_topic": format!("{b}/{key}/set"),
-            "state_topic": format!("{b}/{key}"),
-            "availability_topic": format!("{b}/availability"),
-            "device": device,
-        })
-    };
-    let mut style = common("style", &cfg.name_style, "mdi:music-note");
-    style["options"] = serde_json::json!(style_names);
-    let show = common("show", &cfg.name_show, "mdi:television-play");
-    let auto = common("auto", &cfg.name_auto, "mdi:shuffle-variant");
-    let sensor = |key: &str, name: &str| {
-        let payload = serde_json::json!({
-            "name": name,
-            "unique_id": format!("glowframe_{id}_{key}"),
-            // Older Home Assistant versions read `object_id`, newer ones
-            // `default_entity_id`.
-            "object_id": format!("glowframe_{key}"),
-            "default_entity_id": format!("sensor.glowframe_{key}"),
-            "icon": "mdi:palette",
-            "state_topic": format!("{b}/{key}"),
-            "value_template": "{{ value_json.hex }}",
-            "json_attributes_topic": format!("{b}/{key}"),
-            "availability_topic": format!("{b}/availability"),
-            "device": device,
-        });
-        (
-            format!("{DISCOVERY}/sensor/glowframe_{id}/{key}/config"),
-            payload.to_string(),
-        )
-    };
-    vec![
-        (
-            format!("{DISCOVERY}/select/glowframe_{id}/style/config"),
-            style.to_string(),
-        ),
-        (
-            format!("{DISCOVERY}/switch/glowframe_{id}/show/config"),
-            show.to_string(),
-        ),
-        (
-            format!("{DISCOVERY}/switch/glowframe_{id}/auto/config"),
-            auto.to_string(),
-        ),
-        sensor(COLOR_KEYS[0], &cfg.name_color_main),
-        sensor(COLOR_KEYS[1], &cfg.name_color_second),
-    ]
+    (
+        format!("{DISCOVERY}/{component}/glowframe_{id}/{key}/config"),
+        c.to_string(),
+    )
 }
 
 /// Command for a message on one of our `/set` topics.
-pub fn command_from(
-    base: &str,
-    topic: &str,
-    payload: &[u8],
-    style_names: &[String],
-) -> Option<RemoteCommand> {
-    let text = std::str::from_utf8(payload).ok()?.trim();
-    let rest = topic.strip_prefix(base)?;
-    let on = match text {
-        "ON" => Some(true),
-        "OFF" => Some(false),
-        _ => None,
-    };
-    match rest {
-        "/style/set" => {
-            let i = style_names.iter().position(|n| n == text)?;
-            LyricsStyle::ALL.get(i).copied().map(RemoteCommand::Style)
-        }
-        "/show/set" => on.map(RemoteCommand::Show),
-        "/auto/set" => on.map(RemoteCommand::Auto),
-        _ => None,
-    }
+pub fn command_from(base: &str, topic: &str, payload: &[u8]) -> Option<RemoteCommand> {
+    let key = topic
+        .strip_prefix(base)?
+        .strip_prefix('/')?
+        .strip_suffix("/set")?;
+    Some(RemoteCommand::Set {
+        key: key.into(),
+        value: std::str::from_utf8(payload).ok()?.into(),
+    })
 }
 
 // ----- packet encoding / decoding (MQTT 3.1.1) -----
@@ -508,6 +441,8 @@ pub fn parse_publish(body: &[u8]) -> Option<(String, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::RemoteState;
+    use serde_json::json;
 
     fn cfg() -> MqttConfig {
         MqttConfig {
@@ -516,11 +451,6 @@ mod tests {
             user: String::new(),
             password: String::new(),
             device_id: "abcd".into(),
-            name_style: "Lyrics style".into(),
-            name_show: "Show".into(),
-            name_auto: "Auto mode".into(),
-            name_color_main: "Main color".into(),
-            name_color_second: "Secondary color".into(),
         }
     }
 
@@ -572,60 +502,49 @@ mod tests {
         assert_eq!(take_packet(&mut buf), Some((13, Vec::new())));
     }
 
+    fn entity(component: &'static str, key: &str, state: Option<&str>) -> Entity {
+        Entity {
+            component,
+            key: key.into(),
+            config: json!({ "name": key }),
+            state: state.map(Into::into),
+            command: component != "sensor",
+            attributes: component == "sensor",
+        }
+    }
+
     #[test]
     fn commands_from_topics() {
-        let names: Vec<String> = ["A", "B", "C", "D", "E", "F"].map(String::from).to_vec();
         let b = "glowframe/abcd";
         assert_eq!(
-            command_from(b, "glowframe/abcd/style/set", b"C", &names),
-            Some(RemoteCommand::Style(LyricsStyle::Constellation))
+            command_from(b, "glowframe/abcd/frame_width/set", b"40"),
+            Some(RemoteCommand::Set {
+                key: "frame_width".into(),
+                value: "40".into()
+            })
         );
-        assert_eq!(
-            command_from(b, "glowframe/abcd/show/set", b"ON", &names),
-            Some(RemoteCommand::Show(true))
-        );
-        assert_eq!(
-            command_from(b, "glowframe/abcd/auto/set", b"OFF", &names),
-            Some(RemoteCommand::Auto(false))
-        );
-        assert_eq!(
-            command_from(b, "glowframe/other/show/set", b"ON", &names),
-            None
-        );
-        assert_eq!(
-            command_from(b, "glowframe/abcd/style/set", b"Z", &names),
-            None
-        );
+        assert_eq!(command_from(b, "glowframe/other/show/set", b"ON"), None);
+        assert_eq!(command_from(b, "glowframe/abcd/show", b"ON"), None);
+        assert_eq!(command_from(b, "glowframe/abcd/show/set", &[0xFF]), None);
     }
 
     #[test]
     fn discovery_payloads() {
-        let names: Vec<String> = ["A", "B"].map(String::from).to_vec();
-        let d = discovery(&cfg(), &names);
-        assert_eq!(d.len(), 5);
-        assert_eq!(d[0].0, "homeassistant/select/glowframe_abcd/style/config");
-        let v: serde_json::Value = serde_json::from_str(&d[0].1).unwrap();
-        assert_eq!(v["options"][1], "B");
+        let (topic, payload) = discovery(&cfg(), &entity("select", "style", Some("A")));
+        assert_eq!(topic, "homeassistant/select/glowframe_abcd/style/config");
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(v["command_topic"], "glowframe/abcd/style/set");
+        assert_eq!(v["state_topic"], "glowframe/abcd/style");
+        assert_eq!(v["unique_id"], "glowframe_abcd_style");
+        assert_eq!(v["default_entity_id"], "select.glowframe_style");
         assert_eq!(v["device"]["identifiers"][0], "glowframe_abcd");
-        assert_eq!(
-            d[3].0,
-            "homeassistant/sensor/glowframe_abcd/color_main/config"
-        );
-        let v: serde_json::Value = serde_json::from_str(&d[3].1).unwrap();
-        assert_eq!(v["state_topic"], "glowframe/abcd/color_main");
+        let (_, payload) = discovery(&cfg(), &entity("sensor", "color_main", Some("{}")));
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v["json_attributes_topic"], "glowframe/abcd/color_main");
         assert!(v.get("command_topic").is_none());
-    }
-
-    #[test]
-    fn color_payloads() {
-        let v: serde_json::Value =
-            serde_json::from_str(&color_payload(Some([255, 0, 10]))).unwrap();
-        assert_eq!(v["hex"], "#FF000A");
-        assert_eq!(v["rgb_color"], serde_json::json!([255, 0, 10]));
-        assert_eq!(v["lamp_rgb_color"][0], 255);
-        let v: serde_json::Value = serde_json::from_str(&color_payload(None)).unwrap();
-        assert!(v["hex"].is_null() && v["lamp_rgb_color"].is_null());
+        let (_, payload) = discovery(&cfg(), &entity("button", "next", None));
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert!(v.get("state_topic").is_none());
     }
 
     /// End to end against a fake broker: connect, discovery and state are
@@ -653,9 +572,15 @@ mod tests {
                         1 => s.write_all(&[0x20, 0x02, 0x00, 0x00]).unwrap(),
                         8 => {
                             s.write_all(&[0x90, 0x03, body[0], body[1], 0x00]).unwrap();
-                            // Home Assistant switches the style.
-                            s.write_all(&publish_packet("glowframe/abcd/style/set", b"B", false))
+                            // A stored command (ignored), then a real one.
+                            for (value, retain) in [(b"A", true), (b"B", false)] {
+                                s.write_all(&publish_packet(
+                                    "glowframe/abcd/style/set",
+                                    value,
+                                    retain,
+                                ))
                                 .unwrap();
+                            }
                             answered = true;
                         }
                         3 => {
@@ -672,24 +597,36 @@ mod tests {
             }
         });
 
+        let list = |style| {
+            Arc::new(vec![
+                entity("select", "style", Some(style)),
+                entity("switch", "show", Some("ON")),
+                entity("button", "next", None),
+            ])
+        };
         let state: SharedState = Arc::new(Mutex::new(RemoteState {
-            style: LyricsStyle::Classic,
-            show: true,
-            colors: Some([[255, 0, 0], [0, 0, 255]]),
-            style_names: ["A", "B", "C", "D", "E", "F"].map(String::from).to_vec(),
+            entities: list("A"),
             ..Default::default()
         }));
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let mut c = cfg();
         c.host = "127.0.0.1".into();
         c.port = port;
-        let client = MqttClient::start(c, state, move |cmd| {
+        let client = MqttClient::start(c, state.clone(), move |cmd| {
             let _ = cmd_tx.send(cmd);
         })
         .unwrap();
 
         let cmd = cmd_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(cmd, RemoteCommand::Style(LyricsStyle::Messages));
+        assert_eq!(
+            cmd,
+            RemoteCommand::Set {
+                key: "style".into(),
+                value: "B".into()
+            }
+        );
+        // The app applies it: only the changed state is sent again.
+        state.lock().unwrap().entities = list("B");
         assert_eq!(client.status(), MqttStatus::Connected);
         let mut seen = Vec::new();
         while let Ok(m) = seen_rx.recv_timeout(Duration::from_millis(500)) {
@@ -700,12 +637,10 @@ mod tests {
                 .any(|m| m.starts_with("homeassistant/select/glowframe_abcd/style/config="))
         );
         assert!(seen.contains(&"glowframe/abcd/availability=online".to_string()));
-        assert!(seen.contains(&"glowframe/abcd/style=A".to_string()));
-        assert!(seen.contains(&"glowframe/abcd/show=ON".to_string()));
-        assert!(
-            seen.iter()
-                .any(|m| m.starts_with("glowframe/abcd/color_second=") && m.contains("#0000FF"))
-        );
+        let count = |m: &str| seen.iter().filter(|x| *x == m).count();
+        assert_eq!(count("glowframe/abcd/style=A"), 1);
+        assert_eq!(count("glowframe/abcd/style=B"), 1);
+        assert_eq!(count("glowframe/abcd/show=ON"), 1);
         drop(client);
         let _ = broker.join();
     }

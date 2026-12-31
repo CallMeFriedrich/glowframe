@@ -334,6 +334,16 @@ Beide Wege sind einzeln in den Einstellungen ein- und ausschaltbar, **Standard a
 **Home Assistant (MQTT):**
 - Glowframe verbindet sich mit dem MQTT-Broker (Adresse, Port, Benutzer, Passwort in den Einstellungen; das Passwort wird mit Windows-DPAPI verschlüsselt gespeichert) und meldet sich per **MQTT Discovery** als Gerät „Glowframe“ mit: Auswahl **Lyrics-Stil**, Schalter **Show**, Schalter **Automodus**, jeweils mit aktuellem Zustand und Verfügbarkeit (Last Will).
 - **Farben (v1.12):** zwei Sensoren **Hauptfarbe** und **Nebenfarbe** mit den ersten beiden Farben des Rahmens (Cover-Farben bzw. feste Palette). Zustand = Hexwert (`#RRGGBB`); Attribute `rgb_color` (exakte Farbe) und `lamp_rgb_color` (für LED-Lampen: volle Helligkeit, kräftigere Sättigung, Grautöne werden Weiß). Gesendet wird die Zielfarbe einmal pro Wechsel, nicht der Übergang; bis das neue Cover geladen ist (max. 3 s), bleibt der alte Wert. Ist die Show aus oder läuft nichts, sind beide Sensoren „unbekannt“.
+- **Volle Steuerung (v1.13):** Alle Einstellungen aus §7 sind als Entitäten des Geräts lesbar und änderbar und wirken sofort (gleicher Weg wie im Einstellungsfenster):
+  - **Schalter:** Autostart, Uhr, Taskleiste, Monitore verbinden, Lyrics (gesamt / Player / Cover), HD-Cover, Automodus samt einem Schalter pro Stil, Handy-Seite.
+  - **Zahlen:** Zeit bis Cover-Ansicht, Abdunkeln, Helligkeit, Breite, Geschwindigkeit, Beat-Reaktion, Lyrics-Versatz, Wörter in Sternbild V2, Port der Handy-Seite.
+  - **Auswahlen:** Sprache, Modus je Monitor, Hauptmonitor, Hintergrund, Farbmodus, Palette, Farben von „Ein Wort“.
+  - **Text:** Hotkey (`Ctrl+Alt+L`; nur mit Strg oder Alt, belegte Kombinationen werden abgelehnt).
+  - **Farben** (3 eigene Rahmenfarben, 2 für „Ein Wort“): je ein Textfeld (`#RRGGBB`) **und** ein Licht mit Farbrad für denselben Wert. Ausschalten dieser Lichter wird ignoriert, damit „alle Lichter aus“ nichts verstellt.
+  - **Updates:** Update-Entität (installierte/neue Version, Installieren) und Knopf „Nach Updates suchen“.
+  - **Musik:** Schalter Wiedergabe, Knöpfe Play/Pause, Weiter, Zurück, Schalter Shuffle, Auswahl Wiederholen; Sensoren Titel, Künstler, Album. Ohne Spotify „unbekannt“.
+  - **Nur am PC:** MQTT-Verbindung (an/aus, Broker, Port, Benutzer, Passwort), Handy-Link/Schlüssel und die Dateiauswahl für das eigene Hintergrundbild. Zugangsdaten werden nie gesendet.
+  - Einstellungen sind in HA als Konfiguration eingeordnet, nur Show, Stil, Automodus, Musik, Farbsensoren und Update sind Haupt-Entitäten. Vom Broker gespeicherte (retained) Befehle werden ignoriert.
 - Eigene minimale MQTT-3.1.1-Implementierung (QoS 0, Keepalive, automatischer Neuaufbau mit wachsender Wartezeit). Der Verbindungsstatus steht im Einstellungsfenster.
 
 ### 6.7 Automodus (v1.9)

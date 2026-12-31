@@ -52,6 +52,10 @@ pub enum Command {
     Previous,
     ToggleShuffle,
     CycleRepeat,
+    /// Absolute variants for the remote control (SPEC §6.6).
+    SetPlaying(bool),
+    SetShuffle(bool),
+    SetRepeat(RepeatMode),
 }
 
 /// Encoded thumbnail bytes (PNG/JPEG); decoding happens in `cover/`.

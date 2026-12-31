@@ -146,6 +146,20 @@ impl LyricsStyle {
         LyricsStyle::Karaoke,
     ];
 
+    /// Locale key of the style's name (with its number).
+    pub fn label_key(self) -> &'static str {
+        match self {
+            LyricsStyle::Classic => "settings.style_classic",
+            LyricsStyle::Messages => "settings.style_messages",
+            LyricsStyle::Constellation => "settings.style_constellation",
+            LyricsStyle::ConstellationV2 => "settings.style_constellation2",
+            LyricsStyle::Code => "settings.style_code",
+            LyricsStyle::OneWord => "settings.style_word",
+            LyricsStyle::Cassette => "settings.style_cassette",
+            LyricsStyle::Karaoke => "settings.style_karaoke",
+        }
+    }
+
     /// Neighbour in key order for the arrow keys (wraps around).
     pub fn step(self, delta: isize) -> Self {
         let n = Self::ALL.len() as isize;

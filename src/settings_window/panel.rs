@@ -14,7 +14,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x2E, 0xA6);
 const MUTED: Color32 = Color32::from_rgb(0x9A, 0x98, 0xA6);
 const WARN: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x3B);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MonitorInfo {
     pub id: String,
     pub label: String,

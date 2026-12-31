@@ -26,6 +26,7 @@ use crate::lyrics::lrc::{self, LineState};
 use crate::lyrics::{LyricsTracker, state_at};
 use crate::media::{Command, MediaService, MediaSnapshot, Playback, RepeatMode, Session};
 use crate::net::{NetJob, NetResult, NetWorker};
+use crate::remote::entities::{self, Effect, Inputs, Song};
 use crate::remote::mqtt::{MqttClient, MqttConfig};
 use crate::remote::web::WebServer;
 use crate::remote::{RemoteCommand, RemoteState, SharedState};
@@ -78,6 +79,8 @@ const DEMO_LYRICS: &str = include_str!("../assets/demo/lyrics.lrc");
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 /// How long the remotes wait for a new song's cover colors.
 const COVER_COLOR_WAIT: Duration = Duration::from_secs(3);
+/// Age after which the monitor list for Home Assistant is read again.
+const REMOTE_MONITOR_POLL: Duration = Duration::from_secs(10);
 /// Delay before trimming the working set (driver cleanup finishes first).
 const TRIM_DELAY: Duration = Duration::from_millis(1500);
 
@@ -108,20 +111,6 @@ const MOUSE_JITTER: f64 = 2.0;
 fn fmt_time(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}.{}", s / 60, s % 60, d.subsec_millis() / 100)
-}
-
-/// Locale key of a lyrics style's name (with its number).
-fn style_label_key(s: LyricsStyle) -> &'static str {
-    match s {
-        LyricsStyle::Classic => "settings.style_classic",
-        LyricsStyle::Messages => "settings.style_messages",
-        LyricsStyle::Constellation => "settings.style_constellation",
-        LyricsStyle::ConstellationV2 => "settings.style_constellation2",
-        LyricsStyle::Code => "settings.style_code",
-        LyricsStyle::OneWord => "settings.style_word",
-        LyricsStyle::Cassette => "settings.style_cassette",
-        LyricsStyle::Karaoke => "settings.style_karaoke",
-    }
 }
 
 fn hash_of(v: impl Hash) -> u64 {
@@ -444,6 +433,10 @@ pub struct App {
     style_toast: Option<(LyricsStyle, Instant)>,
     /// Remote control (SPEC §6.6): state for the remotes and the servers.
     remote_state: SharedState,
+    /// What the Home Assistant entities were last built from.
+    remote_inputs: Option<Inputs>,
+    /// Last look at the connected monitors for Home Assistant.
+    remote_monitors_at: Instant,
     web: Option<WebServer>,
     web_error: Option<String>,
     mqtt: Option<MqttClient>,
@@ -513,6 +506,8 @@ impl App {
             style_menu: None,
             style_toast: None,
             remote_state: SharedState::default(),
+            remote_inputs: None,
+            remote_monitors_at: now,
             web: None,
             web_error: None,
             mqtt: None,
@@ -566,6 +561,7 @@ impl App {
             }));
         }
 
+        self.settings_monitors = monitor_infos(event_loop);
         self.restart_web();
         self.restart_mqtt();
 
@@ -907,7 +903,6 @@ impl App {
     fn apply_settings(&mut self, old: &Settings, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let new = self.settings.clone();
-        // Before the remotes: they announce localized names.
         if new.language != old.language {
             self.i18n.set_language(i18n::resolve_language(new.language));
             if let Some(t) = &self.tray {
@@ -925,7 +920,6 @@ impl App {
         }
         if (r.mqtt_enabled, &r.mqtt_host, r.mqtt_port, &r.mqtt_user)
             != (o.mqtt_enabled, &o.mqtt_host, o.mqtt_port, &o.mqtt_user)
-            || new.language != old.language
         {
             self.restart_mqtt();
         }
@@ -2256,6 +2250,52 @@ impl App {
                     }
                 }
             }
+            RemoteCommand::Set { key, value } => self.on_remote_set(event_loop, &key, &value),
+        }
+    }
+
+    /// Home Assistant changed an entity: same path as the settings window.
+    fn on_remote_set(&mut self, event_loop: &ActiveEventLoop, key: &str, value: &str) {
+        let old = self.settings.clone();
+        let mut new = old.clone();
+        let effect = entities::command(&mut new, &self.settings_monitors, &self.i18n, key, value);
+        match effect {
+            None => tracing::warn!(key, value, "unknown remote value ignored"),
+            Some(Effect::Settings) => {
+                new.sanitize();
+                self.settings = new;
+            }
+            Some(Effect::Show(true)) => self.activate(event_loop),
+            Some(Effect::Show(false)) => self.deactivate(),
+            Some(Effect::Media(cmd)) => self.send_command(cmd),
+            Some(Effect::CheckUpdate) => self.start_update_check(false),
+            Some(Effect::InstallUpdate) => {
+                if self.update != UpdateView::Installing {
+                    self.start_update_install();
+                }
+            }
+            Some(Effect::Hotkey(spec)) => {
+                if spec != old.hotkey
+                    && let Some(h) = self.hotkey.as_mut()
+                {
+                    match h.register(&spec) {
+                        Ok(()) => {
+                            self.settings.hotkey = spec;
+                            self.hotkey_error = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!(hotkey = %spec, error = %e, "remote hotkey unavailable");
+                            self.register_hotkey();
+                        }
+                    }
+                }
+            }
+        }
+        if self.settings != old {
+            self.apply_settings(&old, event_loop);
+            if let Some(sw) = &self.settings_window {
+                sw.request_redraw();
+            }
         }
     }
 
@@ -2283,7 +2323,7 @@ impl App {
             && !has_cover
             && self.track_changed_at.elapsed() < COVER_COLOR_WAIT
         {
-            return crate::remote::read(&self.remote_state).colors;
+            return self.remote_inputs.as_ref().and_then(|i| i.colors);
         }
         let palette = self.target_palette();
         let rgb = |c: &Oklab| {
@@ -2294,8 +2334,42 @@ impl App {
         Some([rgb(main), rgb(palette.colors.get(1).unwrap_or(main))])
     }
 
+    /// Home Assistant entities; rebuilt only when something they show
+    /// changed.
+    fn remote_entities(&mut self) -> Arc<Vec<entities::Entity>> {
+        let r = &self.settings.remote;
+        if !r.mqtt_enabled || r.mqtt_host.trim().is_empty() {
+            self.remote_inputs = None;
+            return Arc::default();
+        }
+        let inputs = Inputs {
+            settings: self.settings.clone(),
+            language: self.i18n.language(),
+            monitors: self.settings_monitors.clone(),
+            show: self.mode == Mode::Active,
+            colors: self.remote_colors(),
+            song: self.media.session.as_ref().map(|s| Song {
+                title: s.display_title().to_string(),
+                artist: s.artist.clone(),
+                album: s.album.clone(),
+                playing: s.playback == Playback::Playing,
+                shuffle: s.shuffle,
+                repeat: s.repeat,
+            }),
+            latest: self.release.as_ref().map(Release::version_text),
+            installing: self.update == UpdateView::Installing,
+        };
+        if self.remote_inputs.as_ref() == Some(&inputs) {
+            return crate::remote::read(&self.remote_state).entities;
+        }
+        let list = Arc::new(entities::build(&inputs, &self.i18n));
+        self.remote_inputs = Some(inputs);
+        list
+    }
+
     /// What the remotes report; written only when something changed.
     fn fill_remote_state(&mut self) {
+        let entities = self.remote_entities();
         let t = |k: &str| self.i18n.t(k).to_string();
         let track = self
             .current
@@ -2307,11 +2381,8 @@ impl App {
             auto: self.settings.auto.enabled,
             title: track.map_or(String::new(), |c| c.title.clone()),
             artist: track.map_or(String::new(), |c| c.artist.clone()),
-            colors: self.remote_colors(),
-            style_names: LyricsStyle::ALL
-                .iter()
-                .map(|s| t(style_label_key(*s)))
-                .collect(),
+            entities,
+            style_names: LyricsStyle::ALL.iter().map(|s| t(s.label_key())).collect(),
             label_show: t("remote.show"),
             label_auto: t("remote.auto"),
             label_style: t("remote.style"),
@@ -2381,11 +2452,6 @@ impl App {
             user: r.mqtt_user.trim().to_string(),
             password,
             device_id: r.device_id.clone(),
-            name_style: self.i18n.t("remote.style").to_string(),
-            name_show: self.i18n.t("remote.show").to_string(),
-            name_auto: self.i18n.t("remote.auto").to_string(),
-            name_color_main: self.i18n.t("remote.color_main").to_string(),
-            name_color_second: self.i18n.t("remote.color_second").to_string(),
         };
         // The state must be filled before the first announce.
         self.fill_remote_state();
@@ -2783,7 +2849,7 @@ impl App {
                 hint: self.i18n.t("fullscreen.style_menu_hint"),
                 names: LyricsStyle::ALL
                     .iter()
-                    .map(|s| self.i18n.t(style_label_key(*s)))
+                    .map(|s| self.i18n.t(s.label_key()))
                     .collect(),
                 selected,
                 current: crate::remote::style_index(self.settings.lyrics.style),
@@ -2791,7 +2857,7 @@ impl App {
             style_toast: self.style_toast.and_then(|(s, t)| {
                 let e = now.saturating_duration_since(t).as_secs_f32();
                 let a = (e / 0.12).min(1.0) * ((1.6 - e) / 0.4).clamp(0.0, 1.0);
-                (a > 0.0).then(|| (self.i18n.t(style_label_key(s)), a))
+                (a > 0.0).then(|| (self.i18n.t(s.label_key()), a))
             }),
         };
 
@@ -2969,6 +3035,13 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        // Only when something woke the loop anyway: no extra wakeups.
+        if self.mqtt.is_some()
+            && now.saturating_duration_since(self.remote_monitors_at) >= REMOTE_MONITOR_POLL
+        {
+            self.remote_monitors_at = now;
+            self.settings_monitors = monitor_infos(event_loop);
+        }
         self.sync_remote();
         if self.mode == Mode::Active && now >= self.next_monitor_check {
             self.check_monitors(event_loop);

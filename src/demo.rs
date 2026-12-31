@@ -58,11 +58,15 @@ impl Demo {
         let s = &mut self.session;
         let now = SystemTime::now();
         match cmd {
-            Command::PlayPause => {
-                s.playback = if s.playback == Playback::Playing {
-                    Playback::Paused
-                } else {
+            Command::PlayPause | Command::SetPlaying(_) => {
+                let play = match cmd {
+                    Command::SetPlaying(on) => on,
+                    _ => s.playback != Playback::Playing,
+                };
+                s.playback = if play {
                     Playback::Playing
+                } else {
+                    Playback::Paused
                 };
                 s.clock.set_playing(s.playback == Playback::Playing, now);
             }
@@ -70,6 +74,8 @@ impl Demo {
                 s.clock.sync(Duration::ZERO, now, Some(TRACK_LENGTH));
             }
             Command::ToggleShuffle => s.shuffle = Some(!s.shuffle.unwrap_or(false)),
+            Command::SetShuffle(on) => s.shuffle = Some(on),
+            Command::SetRepeat(mode) => s.repeat = Some(mode),
             Command::CycleRepeat => {
                 s.repeat = Some(s.repeat.unwrap_or(RepeatMode::Off).next());
             }

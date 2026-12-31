@@ -51,7 +51,8 @@ beat, with a player view, a large cover view and line-synced lyrics.
   auto mode from your phone (a small page in your Wi-Fi, opened via a QR code
   in the settings) or from Home Assistant (MQTT with auto-discovery). Both are
   off by default. Home Assistant also gets the main and secondary color of the
-  frame as sensors, e.g. to match your lamps (attribute `lamp_rgb_color`).
+  frame as sensors, e.g. to match your lamps (attribute `lamp_rgb_color`),
+  and can change every setting, control the playback and install updates.
 - **Updates and autostart:** check for and install new versions from the
   settings (also checked quietly at startup); optional start with Windows.
 - **Cover view:** after a few seconds without mouse movement the cover is shown
@@ -150,7 +151,7 @@ the fullscreen mode is running, and are saved automatically.
 | Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word/cassette/karaoke), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |
 | Cover | Load HD covers |
 | Auto mode | On/off, which styles it picks from |
-| Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI) |
+| Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI). Everything else in this table can also be changed from Home Assistant, except the file of your own background image |
 
 ## Privacy
 

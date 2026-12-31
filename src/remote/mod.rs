@@ -6,17 +6,23 @@ use std::sync::{Arc, Mutex};
 
 use crate::settings::model::LyricsStyle;
 
+pub mod entities;
 pub mod mqtt;
 pub mod secret;
 pub mod web;
 
 /// A command from the phone page or Home Assistant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteCommand {
     Style(LyricsStyle),
     Show(bool),
     ToggleShow,
     Auto(bool),
+    /// Home Assistant: new value of an entity (see `entities`).
+    Set {
+        key: String,
+        value: String,
+    },
 }
 
 /// What the remotes show; written by the app, read by the threads.
@@ -27,9 +33,8 @@ pub struct RemoteState {
     pub auto: bool,
     pub title: String,
     pub artist: String,
-    /// Main and secondary frame color (sRGB); `None` while the show is off
-    /// or nothing is playing.
-    pub colors: Option<[[u8; 3]; 2]>,
+    /// Everything Home Assistant shows; empty while MQTT is off.
+    pub entities: Arc<Vec<entities::Entity>>,
     /// Localized style names in key order (1-6).
     pub style_names: Vec<String>,
     /// Localized labels of the phone page.

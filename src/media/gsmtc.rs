@@ -65,6 +65,14 @@ impl Drop for MediaService {
     }
 }
 
+fn repeat_to_winrt(mode: RepeatMode) -> MediaPlaybackAutoRepeatMode {
+    match mode {
+        RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
+        RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
+        RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
+    }
+}
+
 /// The bound Spotify session and its event registrations.
 struct Bound {
     session: GsmtcSession,
@@ -397,12 +405,12 @@ impl Worker {
                     .and_then(|c| c.repeat)
                     .unwrap_or(RepeatMode::Off)
                     .next();
-                s.TryChangeAutoRepeatModeAsync(match next {
-                    RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
-                    RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
-                    RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
-                })
+                s.TryChangeAutoRepeatModeAsync(repeat_to_winrt(next))
             }
+            Command::SetPlaying(true) => s.TryPlayAsync(),
+            Command::SetPlaying(false) => s.TryPauseAsync(),
+            Command::SetShuffle(on) => s.TryChangeShuffleActiveAsync(on),
+            Command::SetRepeat(mode) => s.TryChangeAutoRepeatModeAsync(repeat_to_winrt(mode)),
         }
         .and_then(|op| op.join());
         match result {
