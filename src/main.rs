@@ -10,6 +10,7 @@ mod color;
 mod cover;
 mod demo;
 mod fullscreen;
+mod govee;
 mod hotkey;
 mod i18n;
 mod logging;

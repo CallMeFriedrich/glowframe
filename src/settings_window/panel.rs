@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Ui};
 use super::hotkey_rec::{self, RecordError};
 use crate::i18n::I18n;
 use crate::settings::model::{
-    BackgroundMode, ColorMode, Language, LyricsStyle, PalettePreset, Rgb, WordColorMode,
+    BackgroundMode, ColorMode, GoveeRole, Language, LyricsStyle, PalettePreset, Rgb, WordColorMode,
 };
 use crate::settings::{MonitorMode, Settings};
 
@@ -39,6 +39,8 @@ pub struct RemoteView {
     pub url: Option<String>,
     pub web_error: Option<String>,
     pub mqtt: Option<crate::remote::mqtt::MqttStatus>,
+    /// Govee devices and search state (SPEC §6.8).
+    pub govee: crate::govee::GoveeView,
     /// A password is stored (DPAPI).
     pub password_saved: bool,
 }
@@ -69,6 +71,8 @@ pub enum PanelEvent {
     NewWebToken,
     /// New MQTT password to protect and store.
     MqttPassword(String),
+    /// Look for Govee devices.
+    SearchGovee,
 }
 
 pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec<PanelEvent> {
@@ -446,6 +450,10 @@ pub fn show(ui: &mut Ui, s: &mut Settings, i18n: &I18n, info: &PanelInfo) -> Vec
             section(ui, i18n.t("settings.remote"), |ui| {
                 remote_section(ui, s, i18n, info.remote, &mut events);
             });
+
+            section(ui, i18n.t("settings.govee"), |ui| {
+                govee_section(ui, s, i18n, &info.remote.govee, &mut events);
+            });
         });
     events
 }
@@ -588,6 +596,109 @@ fn remote_section(
     }
 }
 
+/// Govee lamps over the LAN API (SPEC §6.8 v1.14).
+fn govee_section(
+    ui: &mut Ui,
+    s: &mut Settings,
+    i18n: &I18n,
+    view: &crate::govee::GoveeView,
+    events: &mut Vec<PanelEvent>,
+) {
+    let note = |ui: &mut Ui, key: &str| {
+        ui.label(RichText::new(i18n.t(key)).small().color(MUTED));
+    };
+    let g = &mut s.govee;
+    ui.checkbox(&mut g.enabled, i18n.t("settings.govee_enabled"));
+    note(ui, "settings.govee_hint");
+    if !g.enabled {
+        return;
+    }
+    ui.indent("govee", |ui| {
+        grid(ui, "govee_grid", |ui| {
+            ui.label(i18n.t("settings.brightness"));
+            ui.add(egui::Slider::new(&mut g.brightness, 1..=100).suffix(" %"));
+            ui.end_row();
+            for d in &view.devices {
+                ui.label(format!("{}\n{}", d.name(), d.ip));
+                let mut role = g.roles.get(&d.id).copied().unwrap_or_default();
+                let before = role;
+                egui::ComboBox::from_id_salt(("govee", &d.id))
+                    .selected_text(role_label(i18n, role))
+                    .show_ui(ui, |ui| {
+                        for r in [
+                            GoveeRole::Auto,
+                            GoveeRole::Main,
+                            GoveeRole::Second,
+                            GoveeRole::Off,
+                        ] {
+                            ui.selectable_value(&mut role, r, role_label(i18n, r));
+                        }
+                    });
+                if role != before {
+                    g.roles.insert(d.id.clone(), role);
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            let button = egui::Button::new(i18n.t("settings.govee_search"));
+            if ui.add_enabled(!view.searching, button).clicked() {
+                events.push(PanelEvent::SearchGovee);
+            }
+            if view.searching {
+                ui.label(RichText::new(i18n.t("settings.govee_searching")).color(MUTED));
+            }
+        });
+        if let Some(e) = &view.port_error {
+            ui.label(RichText::new(i18n.tf("settings.govee_port", &[("error", e)])).color(WARN));
+        }
+        if !view.searching && !view.devices.iter().any(|d| d.answered) {
+            ui.label(RichText::new(i18n.t("settings.govee_none")).color(WARN));
+        }
+        if !view.devices.is_empty() {
+            note(ui, "settings.govee_auto_hint");
+        }
+        ui.checkbox(&mut g.beat, i18n.t("settings.govee_beat"));
+        ui.label(
+            RichText::new(i18n.t("settings.govee_beat_hint"))
+                .small()
+                .color(if g.beat { WARN } else { MUTED }),
+        );
+        ui.horizontal(|ui| {
+            ui.label(i18n.t("settings.govee_ips"));
+            // Kept in egui memory until the field is left: half an address
+            // is often a valid one of another device.
+            let id = egui::Id::unique("govee_ips_input");
+            let mut text = ui
+                .data_mut(|d| d.get_temp(id))
+                .unwrap_or_else(|| g.ips.clone());
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .hint_text("192.168.1.23"),
+            );
+            if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, text));
+            } else {
+                if r.lost_focus() {
+                    g.ips = text.trim().to_string();
+                }
+                ui.data_mut(|d| d.remove::<String>(id));
+            }
+        });
+        note(ui, "settings.govee_ips_hint");
+    });
+}
+
+fn role_label(i18n: &I18n, r: GoveeRole) -> &str {
+    i18n.t(match r {
+        GoveeRole::Auto => "settings.govee_auto",
+        GoveeRole::Main => "settings.govee_main",
+        GoveeRole::Second => "settings.govee_second",
+        GoveeRole::Off => "settings.govee_off",
+    })
+}
+
 /// QR code of `text`, drawn with dark modules on white (quiet zone 2).
 fn qr(ui: &mut Ui, text: &str) {
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
@@ -698,4 +809,53 @@ fn preset_label(i18n: &I18n, p: PalettePreset) -> &str {
         PalettePreset::Mono => "settings.preset_mono",
         PalettePreset::Custom => "settings.preset_custom",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The typed Govee address is stored when the field is left, not while
+    /// typing (half an address is often a valid one).
+    #[test]
+    fn govee_address_is_stored_on_leaving_the_field() {
+        let i18n = I18n::new(Language::De);
+        let ctx = egui::Context::default();
+        let mut s = Settings::default();
+        s.govee.enabled = true;
+        let view = crate::govee::GoveeView {
+            devices: ["A", "B"]
+                .map(|id| crate::govee::GoveeDevice {
+                    id: id.into(),
+                    ip: std::net::Ipv4Addr::new(192, 168, 1, 23),
+                    sku: "H6159".into(),
+                    answered: true,
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        let id = egui::Id::unique("govee_ips_input");
+        let frame = |events: Vec<egui::Event>, s: &mut Settings| {
+            let raw = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                govee_section(ui, s, &i18n, &view, &mut Vec::new());
+            });
+            // Nothing is painted here.
+            out.textures_delta.clear();
+        };
+        frame(Vec::new(), &mut s);
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(Vec::new(), &mut s);
+        frame(vec![egui::Event::Text("192.168.1.5".into())], &mut s);
+        frame(Vec::new(), &mut s);
+        assert_eq!(s.govee.ips, "");
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        frame(Vec::new(), &mut s);
+        frame(Vec::new(), &mut s);
+        assert_eq!(s.govee.ips, "192.168.1.5");
+    }
 }

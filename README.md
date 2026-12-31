@@ -53,6 +53,12 @@ beat, with a player view, a large cover view and line-synced lyrics.
   off by default. Home Assistant also gets the main and secondary color of the
   frame as sensors, e.g. to match your lamps (attribute `lamp_rgb_color`),
   and can change every setting, control the playback and install updates.
+- **Govee lights:** LED strips and lamps light up in the main and secondary
+  color of the frame, over the official LAN API (no account, no cloud). Turn on
+  "LAN Control" for the device in the Govee Home app first. Several lights fade
+  back and forth between both colors, a single one shows them in turn; after the
+  show the previous state comes back. Off by default; so far only tested with
+  simulated devices.
 - **Updates and autostart:** check for and install new versions from the
   settings (also checked quietly at startup); optional start with Windows.
 - **Cover view:** after a few seconds without mouse movement the cover is shown
@@ -151,7 +157,8 @@ the fullscreen mode is running, and are saved automatically.
 | Lyrics | On/off, in player view, in cover view, style (classic/messages/constellation/constellation V2/code/one word/cassette/karaoke), words visible in constellation V2 (5–40), one-word colors (cover colors, own pair, two cover colors), timing offset (−2000 to +2000 ms) |
 | Cover | Load HD covers |
 | Auto mode | On/off, which styles it picks from |
-| Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI). Everything else in this table can also be changed from Home Assistant, except the file of your own background image |
+| Remote control | Phone in the Wi-Fi (port, QR code, new key); Home Assistant via MQTT (broker, port, user, password – stored encrypted with Windows DPAPI). Everything else in this table can also be changed from Home Assistant, except the file of your own background image and the Govee IP addresses |
+| Govee lights | On/off, brightness, reaction to the beat (off by default), color per device (automatic, main, secondary, do not control), IP addresses |
 
 ## Privacy
 
@@ -179,6 +186,7 @@ the fullscreen mode is running, and are saved automatically.
   reachable in your local network and only with the secret key in its link;
   Windows asks once for a firewall permission (allow it for private
   networks). MQTT talks only to the broker you enter.
+- Govee control is off by default and talks only to devices in your local network.
 
 ## Uninstalling
 

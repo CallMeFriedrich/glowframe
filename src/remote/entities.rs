@@ -5,10 +5,11 @@
 use serde_json::{Value, json};
 
 use super::lamp_color;
+use crate::govee::GoveeDevice;
 use crate::i18n::I18n;
 use crate::media::{Command, RepeatMode};
 use crate::settings::model::{
-    BackgroundMode, ColorMode, Language, LyricsStyle, PalettePreset, Rgb, WordColorMode,
+    BackgroundMode, ColorMode, GoveeRole, Language, LyricsStyle, PalettePreset, Rgb, WordColorMode,
 };
 use crate::settings::{MonitorMode, Settings};
 use crate::settings_window::MonitorInfo;
@@ -54,6 +55,7 @@ pub struct Inputs {
     pub settings: Settings,
     pub language: Language,
     pub monitors: Vec<MonitorInfo>,
+    pub govee: Vec<GoveeDevice>,
     pub show: bool,
     pub colors: Option<[[u8; 3]; 2]>,
     pub song: Option<Song>,
@@ -104,6 +106,12 @@ const WORD_COLORS: [(WordColorMode, &str); 3] = [
     (WordColorMode::Custom, "settings.word_custom"),
     (WordColorMode::CoverPair, "settings.word_cover_pair"),
 ];
+const GOVEE_ROLES: [(GoveeRole, &str); 4] = [
+    (GoveeRole::Auto, "settings.govee_auto"),
+    (GoveeRole::Main, "settings.govee_main"),
+    (GoveeRole::Second, "settings.govee_second"),
+    (GoveeRole::Off, "settings.govee_off"),
+];
 const REPEATS: [(RepeatMode, &str); 3] = [
     (RepeatMode::Off, "ha.repeat_off"),
     (RepeatMode::All, "ha.repeat_all"),
@@ -111,7 +119,7 @@ const REPEATS: [(RepeatMode, &str); 3] = [
 ];
 
 /// Settings switches: key (= name in `[ha]`) and icon.
-const SWITCHES: [(&str, &str); 9] = [
+const SWITCHES: [(&str, &str); 11] = [
     ("autostart", "mdi:microsoft-windows"),
     ("show_clock", "mdi:clock-outline"),
     ("keep_taskbar", "mdi:dock-bottom"),
@@ -121,6 +129,8 @@ const SWITCHES: [(&str, &str); 9] = [
     ("lyrics_cover", "mdi:image-text"),
     ("hd_cover", "mdi:high-definition-box"),
     ("web", "mdi:cellphone-link"),
+    ("govee", "mdi:led-strip-variant"),
+    ("govee_beat", "mdi:pulse"),
 ];
 
 struct Number {
@@ -149,7 +159,7 @@ const fn number(
 }
 
 const PERCENT: (i64, i64, i64) = (0, 100, 1);
-const NUMBERS: [Number; 9] = [
+const NUMBERS: [Number; 10] = [
     number("cover_delay", "mdi:timer-outline", (2, 60, 1), Some("s")),
     number("background_dim", "mdi:brightness-4", (0, 90, 1), Some("%")),
     number("frame_brightness", "mdi:brightness-6", PERCENT, Some("%")),
@@ -163,6 +173,12 @@ const NUMBERS: [Number; 9] = [
         Some("ms"),
     ),
     number("chain_words", "mdi:star-four-points", (5, 40, 1), None),
+    number(
+        "govee_brightness",
+        "mdi:brightness-6",
+        (1, 100, 1),
+        Some("%"),
+    ),
     number("web_port", "mdi:ethernet", (1024, 65535, 1), None),
 ];
 
@@ -177,6 +193,7 @@ const COLORS: [&str; 5] = [
 const LIGHT: &str = "_light";
 const AUTO_STYLE: &str = "auto_style_";
 const MONITOR: &str = "monitor_";
+const GOVEE: &str = "govee_role_";
 
 // ----- access to the settings by key -----
 
@@ -192,6 +209,8 @@ fn switch_field<'a>(s: &'a mut Settings, key: &str) -> Option<&'a mut bool> {
         "lyrics_cover" => &mut s.lyrics.in_cover,
         "hd_cover" => &mut s.hd_cover,
         "web" => &mut s.remote.web_enabled,
+        "govee" => &mut s.govee.enabled,
+        "govee_beat" => &mut s.govee.beat,
         _ => return None,
     })
 }
@@ -225,6 +244,7 @@ fn number_value(s: &mut Settings, key: &str, set: Option<i64>) -> Option<i64> {
         "frame_beat" => num(&mut s.frame.beat, set),
         "lyrics_offset" => num(&mut s.lyrics.offset_ms, set),
         "chain_words" => num(&mut s.lyrics.chain_words, set),
+        "govee_brightness" => num(&mut s.govee.brightness, set),
         "web_port" => num(&mut s.remote.web_port, set),
         _ => return None,
     })
@@ -239,13 +259,13 @@ fn style_key(style: LyricsStyle) -> &'static str {
 }
 
 /// `\\.\DISPLAY1` -> `monitor_display1`.
-fn monitor_key(id: &str) -> String {
+fn id_key(prefix: &str, id: &str) -> String {
     let name: String = id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    format!("{MONITOR}{name}")
+    format!("{prefix}{name}")
 }
 
 fn monitor_name(i18n: &I18n, index: usize) -> String {
@@ -504,10 +524,18 @@ pub fn build(inputs: &Inputs, i18n: &I18n) -> Vec<Entity> {
     }
     for (i, m) in inputs.monitors.iter().enumerate() {
         b.select(
-            &monitor_key(&m.id),
+            &id_key(MONITOR, &m.id),
             (monitor_name(i18n, i), "mdi:monitor", CONFIG),
             &MONITOR_MODES,
             Some(s.monitor_mode(&m.id, m.primary)),
+        );
+    }
+    for d in &inputs.govee {
+        b.select(
+            &id_key(GOVEE, &d.id),
+            (d.name(), "mdi:led-strip-variant", CONFIG),
+            &GOVEE_ROLES,
+            Some(s.govee.roles.get(&d.id).copied().unwrap_or_default()),
         );
     }
     if !inputs.monitors.is_empty() {
@@ -673,6 +701,7 @@ fn parse_hotkey(text: &str) -> Option<String> {
 pub fn command(
     s: &mut Settings,
     monitors: &[MonitorInfo],
+    govee: &[GoveeDevice],
     i18n: &I18n,
     key: &str,
     value: &str,
@@ -722,12 +751,16 @@ pub fn command(
                 .sort_by_key(|x| LyricsStyle::ALL.iter().position(|y| y == x));
         }
     } else if key.starts_with(MONITOR) {
-        let m = monitors.iter().find(|m| monitor_key(&m.id) == key)?;
+        let m = monitors.iter().find(|m| id_key(MONITOR, &m.id) == key)?;
         let mode = pick(i18n, &MONITOR_MODES, value)?;
         // Keep the default implicit while nothing changes.
         if s.monitor_mode(&m.id, m.primary) != mode {
             s.monitors.insert(m.id.clone(), mode);
         }
+    } else if key.starts_with(GOVEE) {
+        let d = govee.iter().find(|d| id_key(GOVEE, &d.id) == key)?;
+        let role = pick(i18n, &GOVEE_ROLES, value)?;
+        s.govee.roles.insert(d.id.clone(), role);
     } else {
         match key {
             "style" => {
@@ -770,6 +803,12 @@ mod tests {
             settings,
             language: Language::De,
             monitors: monitors(),
+            govee: vec![GoveeDevice {
+                id: "1F:80:C5:32:32:36:72:4E".into(),
+                ip: std::net::Ipv4Addr::new(192, 168, 1, 23),
+                sku: "H6159".into(),
+                answered: true,
+            }],
             show: false,
             colors: None,
             song: None,
@@ -812,7 +851,7 @@ mod tests {
                     _ => continue,
                 };
                 let mut s = base.settings.clone();
-                let effect = command(&mut s, &base.monitors, &i18n, &e.key, &new);
+                let effect = command(&mut s, &base.monitors, &base.govee, &i18n, &e.key, &new);
                 let effect = effect.unwrap_or_else(|| panic!("{} rejected {new}", e.key));
                 if effect != Effect::Settings {
                     continue;
@@ -841,7 +880,14 @@ mod tests {
                 // Garbage never changes anything.
                 let mut s = base.settings.clone();
                 assert_eq!(
-                    command(&mut s, &base.monitors, &i18n, &e.key, "garbage"),
+                    command(
+                        &mut s,
+                        &base.monitors,
+                        &base.govee,
+                        &i18n,
+                        &e.key,
+                        "garbage"
+                    ),
                     None
                 );
                 assert_eq!(s, base.settings);
@@ -916,7 +962,7 @@ mod tests {
     fn actions() {
         let i18n = I18n::new(Language::De);
         let mut s = Settings::default();
-        let mut run = |k: &str, v: &str| command(&mut s, &[], &i18n, k, v);
+        let mut run = |k: &str, v: &str| command(&mut s, &[], &[], &i18n, k, v);
         assert_eq!(run("show", "ON"), Some(Effect::Show(true)));
         assert_eq!(
             run("playing", "OFF"),

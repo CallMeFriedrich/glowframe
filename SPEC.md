@@ -352,6 +352,19 @@ Beide Wege sind einzeln in den Einstellungen ein- und ausschaltbar, **Standard a
 - Welche Stile vorkommen, ist pro Stil ankreuzbar; Standard: alle außer „Ein Wort“. Songs ohne Lyrics zeigen wie bisher Cover bzw. Schallplatte.
 - Ein manueller Wechsel (Taste, Einstellungen, Handy) gilt bis zum nächsten Song; der Automodus bleibt an.
 
+### 6.8 Govee-Lampen (v1.14)
+- Ein- und ausschaltbar, **Standard aus**. Nur die offizielle [Govee-LAN-API](https://app-h5.govee.com/user-manual/wlan-guide) (UDP/JSON): Suche an `239.255.255.250:4001` über jeden Netzwerkadapter (zusätzlich Broadcast), Antworten auf Port 4002, Befehle an Port 4003 des Geräts. „LAN Control“ muss in der Govee-App eingeschaltet sein. Kein Konto, keine Cloud.
+- Die API kennt **eine Farbe pro Gerät** (keine Segmente). Pro Gerät wählbar: **Automatisch** (Standard), Hauptfarbe, Nebenfarbe, Nicht steuern.
+  - **Automatisch, mehrere Geräte:** je 8 s ruhige Farbe, dann in 4 s gegenläufig tauschen (eines Haupt-, das nächste Nebenfarbe).
+  - **Automatisch, ein Gerät:** abwechselnd je 10 s statisch Haupt- und Nebenfarbe.
+- Farben wie `lamp_rgb_color` (§6.6), beim Songwechsel in 2 s übergeblendet; Helligkeit 1–100 % (Standard 80 %).
+- **Beat-Reaktion:** Option, Standard aus, mit Hinweis (Flackern, ungetestet).
+- **Show-Ende**, Ausschalten oder Programmende: An/Aus, Helligkeit und Farbe von vorher kommen zurück. Szenen liefert die API nicht. Hat das Gerät nie geantwortet, bleibt die letzte Farbe.
+- Findet die Suche nichts, lassen sich lokale IP-Adressen eintragen; sie werden auch ohne Antwort gesteuert. Ist Port 4002 belegt, erscheint ein Hinweis.
+- Höchstens ein Paket pro 80 ms und Gerät, beim Überblenden 4 pro Sekunde. Außerhalb von Show und Suche schläft der Thread ohne offenen Port.
+- In Home Assistant: Schalter Govee und Beat, Zahl Helligkeit, eine Auswahl pro Gerät. IP-Adressen nur am PC.
+- Mangels Hardware nur mit simulierten Geräten getestet.
+
 ## 7. Einstellungen
 
 **Fenster:** normales Fenster außerhalb des Vollbilds, im gleichen dunklen Stil. Rechts oben ein Sprachumschalter **DE | EN**, der sofort wirkt.
@@ -386,6 +399,7 @@ Beide Wege sind einzeln in den Einstellungen ein- und ausschaltbar, **Standard a
 | Automodus (v1.9) | Automodus / Stile | an/aus; Häkchen pro Stil | aus; alle außer „Ein Wort“ |
 | Fernsteuerung (v1.9) | Handy im WLAN | an/aus, Port, QR-Code, „Neuer Schlüssel“ | aus, 8765 |
 | Fernsteuerung (v1.9) | Home Assistant (MQTT) | an/aus, Broker, Port, Benutzer, Passwort, Status | aus, Port 1883 |
+| Govee-Lampen (v1.14) | Govee / Helligkeit / Beat / Rolle je Gerät / IP-Adressen | an/aus; 1–100 %; an/aus; Automatisch, Haupt-, Nebenfarbe, Nicht steuern; Text | aus; 80 %; aus; Automatisch; leer |
 
 **Speicherorte:**
 - **Settings:** `%APPDATA%\Glowframe\settings.json`

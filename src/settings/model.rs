@@ -231,6 +231,46 @@ impl Default for RemoteSettings {
     }
 }
 
+/// What a Govee device shows (SPEC §6.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoveeRole {
+    /// Swaps between main and secondary color.
+    #[default]
+    Auto,
+    Main,
+    Second,
+    /// Not controlled.
+    Off,
+}
+
+/// Govee lamps over the LAN API (SPEC §6.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoveeSettings {
+    pub enabled: bool,
+    /// Percent 1..=100.
+    pub brightness: u8,
+    /// Pulse with the beat (off by default: flickers, not tested).
+    pub beat: bool,
+    /// Typed addresses for networks where the search finds nothing.
+    pub ips: String,
+    /// Device id -> role; devices not listed use the default.
+    pub roles: BTreeMap<String, GoveeRole>,
+}
+
+impl Default for GoveeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            brightness: 80,
+            beat: false,
+            ips: String::new(),
+            roles: BTreeMap::new(),
+        }
+    }
+}
+
 /// Colors of the one-word view (SPEC §5.4f), cycled with Tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -356,6 +396,8 @@ pub struct Settings {
     pub auto: AutoSettings,
     /// Phone and Home Assistant control (SPEC §6.6 v1.9).
     pub remote: RemoteSettings,
+    /// Govee lamps (SPEC §6.8 v1.14).
+    pub govee: GoveeSettings,
     pub hd_cover: bool,
 }
 
@@ -376,6 +418,7 @@ impl Default for Settings {
             lyrics: LyricsSettings::default(),
             auto: AutoSettings::default(),
             remote: RemoteSettings::default(),
+            govee: GoveeSettings::default(),
             hd_cover: true,
         }
     }
@@ -401,6 +444,7 @@ impl Settings {
         }
         self.lyrics.offset_ms = self.lyrics.offset_ms.clamp(-2000, 2000);
         self.lyrics.chain_words = self.lyrics.chain_words.clamp(5, 40);
+        self.govee.brightness = self.govee.brightness.clamp(1, 100);
         self.auto.styles.dedup();
         if self.remote.web_port < 1024 {
             self.remote.web_port = RemoteSettings::default().web_port;

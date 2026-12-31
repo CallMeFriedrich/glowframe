@@ -20,6 +20,7 @@ use crate::color::{Oklab, linear_to_srgb};
 use crate::cover::{CoverResult, CoverWorker, Image, Palette, hd};
 use crate::demo::Demo;
 use crate::fullscreen::{self, MonitorSignature, MonitorWindow};
+use crate::govee::{GoveeClient, GoveeDevice};
 use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n};
 use crate::lyrics::lrc::{self, LineState};
@@ -155,6 +156,8 @@ pub enum UserEvent {
     BackgroundImported(Result<String, ImportError>),
     /// Command from the phone page or Home Assistant (SPEC §6.6).
     Remote(RemoteCommand),
+    /// Govee devices found or search finished (SPEC §6.8).
+    GoveeChanged,
 }
 
 /// What the background shows; a change reloads the image.
@@ -440,6 +443,8 @@ pub struct App {
     web: Option<WebServer>,
     web_error: Option<String>,
     mqtt: Option<MqttClient>,
+    /// Govee lamps (SPEC §6.8).
+    govee: Option<GoveeClient>,
     monitors: Option<MonitorSignature>,
     next_monitor_check: Instant,
     /// Time of the last rendered frame (render watchdog).
@@ -511,6 +516,7 @@ impl App {
             web: None,
             web_error: None,
             mqtt: None,
+            govee: None,
             monitors: None,
             next_monitor_check: now,
             last_frame: now,
@@ -563,6 +569,7 @@ impl App {
 
         self.settings_monitors = monitor_infos(event_loop);
         self.restart_web();
+        self.restart_govee();
         self.restart_mqtt();
 
         // A manual start opens the show; autostart and update restarts
@@ -860,6 +867,11 @@ impl App {
             PanelEvent::CheckUpdates => self.start_update_check(false),
             PanelEvent::InstallUpdate => self.start_update_install(),
             PanelEvent::PickBackground => self.pick_background(),
+            PanelEvent::SearchGovee => {
+                if let Some(g) = &self.govee {
+                    g.search();
+                }
+            }
             PanelEvent::NewWebToken => {
                 if let Some(t) = crate::remote::secret::random_hex(16) {
                     self.settings.remote.web_token = t;
@@ -922,6 +934,14 @@ impl App {
             != (o.mqtt_enabled, &o.mqtt_host, o.mqtt_port, &o.mqtt_user)
         {
             self.restart_mqtt();
+        }
+        if new.govee.enabled != old.govee.enabled {
+            self.restart_govee();
+        } else if new.govee.ips != old.govee.ips {
+            self.sync_govee();
+            if let Some(g) = &self.govee {
+                g.search();
+            }
         }
         // Window layout changes: monitors, transparency (other swap chain
         // and window style), taskbar (other rectangle).
@@ -1193,6 +1213,8 @@ impl App {
         self.close_settings();
         self.save_settings_now();
         self.deactivate();
+        // Waits until the lamps are back in their old state.
+        self.govee = None;
         self.media_service = None;
         self.cover_worker = None;
         self.net = None;
@@ -2258,7 +2280,14 @@ impl App {
     fn on_remote_set(&mut self, event_loop: &ActiveEventLoop, key: &str, value: &str) {
         let old = self.settings.clone();
         let mut new = old.clone();
-        let effect = entities::command(&mut new, &self.settings_monitors, &self.i18n, key, value);
+        let effect = entities::command(
+            &mut new,
+            &self.settings_monitors,
+            &self.govee_devices(),
+            &self.i18n,
+            key,
+            value,
+        );
         match effect {
             None => tracing::warn!(key, value, "unknown remote value ignored"),
             Some(Effect::Settings) => {
@@ -2346,6 +2375,7 @@ impl App {
             settings: self.settings.clone(),
             language: self.i18n.language(),
             monitors: self.settings_monitors.clone(),
+            govee: self.govee_devices(),
             show: self.mode == Mode::Active,
             colors: self.remote_colors(),
             song: self.media.session.as_ref().map(|s| Song {
@@ -2464,6 +2494,67 @@ impl App {
         }
     }
 
+    /// Starts or stops the Govee control to match the settings.
+    fn restart_govee(&mut self) {
+        // Stopping gives the lamps back.
+        self.govee = None;
+        if !self.settings.govee.enabled {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        match GoveeClient::start(move || {
+            let _ = proxy.send_event(UserEvent::GoveeChanged);
+        }) {
+            Ok(g) => {
+                self.govee = Some(g);
+                self.sync_govee();
+                if let Some(g) = &self.govee {
+                    g.search();
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "Govee thread failed"),
+        }
+    }
+
+    /// Passes show state, colors and beats to the lamps.
+    fn sync_govee(&mut self) {
+        if self.govee.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let s = &self.settings.govee;
+        let active = self.mode == Mode::Active;
+        let target = crate::govee::Target {
+            active,
+            colors: self.remote_colors(),
+            brightness: s.brightness,
+            beat: s.beat,
+            roles: s.roles.clone(),
+            manual: crate::govee::parse_ips(&s.ips),
+        };
+        let beat = (active && s.beat)
+            .then(|| match (&self.demo, &self.audio) {
+                (Some(d), _) => d.since_beat(now),
+                (None, Some(a)) => a.since_beat(now),
+                (None, None) => None,
+            })
+            .flatten()
+            .and_then(|s| now.checked_sub(Duration::try_from_secs_f32(s).ok()?));
+        if let Some(g) = self.govee.as_mut() {
+            g.update(target);
+            if let Some(at) = beat {
+                g.beat(at);
+            }
+        }
+    }
+
+    fn govee_devices(&self) -> Vec<GoveeDevice> {
+        self.govee
+            .as_ref()
+            .map(|g| g.view().devices)
+            .unwrap_or_default()
+    }
+
     /// Phone link for the settings (SPEC §6.6), if the server runs.
     fn remote_view(&self) -> RemoteView {
         let r = &self.settings.remote;
@@ -2474,6 +2565,7 @@ impl App {
             }),
             web_error: self.web_error.clone(),
             mqtt: self.mqtt.as_ref().map(|m| m.status()),
+            govee: self.govee.as_ref().map(|g| g.view()).unwrap_or_default(),
             password_saved: !r.mqtt_password.is_empty(),
         }
     }
@@ -2955,6 +3047,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Remote(cmd) => self.on_remote(event_loop, cmd),
+            UserEvent::GoveeChanged => {
+                if let Some(sw) = &self.settings_window {
+                    sw.request_redraw();
+                }
+            }
             UserEvent::BackgroundImported(result) => {
                 self.on_background_imported(result, event_loop);
             }
@@ -3043,6 +3140,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.settings_monitors = monitor_infos(event_loop);
         }
         self.sync_remote();
+        self.sync_govee();
         if self.mode == Mode::Active && now >= self.next_monitor_check {
             self.check_monitors(event_loop);
             self.log_position();
