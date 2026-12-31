@@ -76,6 +76,8 @@ const RENDER_WATCHDOG: Duration = Duration::from_millis(150);
 const DEMO_LYRICS: &str = include_str!("../assets/demo/lyrics.lrc");
 /// Settings are written this long after the last change (slider drags).
 const SAVE_DELAY: Duration = Duration::from_millis(600);
+/// How long the remotes wait for a new song's cover colors.
+const COVER_COLOR_WAIT: Duration = Duration::from_secs(3);
 /// Delay before trimming the working set (driver cleanup finishes first).
 const TRIM_DELAY: Duration = Duration::from_millis(1500);
 
@@ -905,6 +907,17 @@ impl App {
     fn apply_settings(&mut self, old: &Settings, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let new = self.settings.clone();
+        // Before the remotes: they announce localized names.
+        if new.language != old.language {
+            self.i18n.set_language(i18n::resolve_language(new.language));
+            if let Some(t) = &self.tray {
+                t.refresh_texts(&self.i18n);
+            }
+            if let Some(sw) = &self.settings_window {
+                sw.set_title(&self.i18n);
+                sw.request_redraw();
+            }
+        }
         // Remote control (SPEC §6.6): restart what changed.
         let (r, o) = (&new.remote, &old.remote);
         if (r.web_enabled, r.web_port) != (o.web_enabled, o.web_port) {
@@ -915,16 +928,6 @@ impl App {
             || new.language != old.language
         {
             self.restart_mqtt();
-        }
-        if new.language != old.language {
-            self.i18n.set_language(i18n::resolve_language(new.language));
-            if let Some(t) = &self.tray {
-                t.refresh_texts(&self.i18n);
-            }
-            if let Some(sw) = &self.settings_window {
-                sw.set_title(&self.i18n);
-                sw.request_redraw();
-            }
         }
         // Window layout changes: monitors, transparency (other swap chain
         // and window style), taskbar (other rectangle).
@@ -2263,6 +2266,34 @@ impl App {
         }
     }
 
+    /// Main and secondary frame color for the remotes: the target colors,
+    /// so a song change is one update instead of a fade. While the cover of
+    /// a new song loads, the previous value stays (no flash of old or
+    /// fallback colors on lamps).
+    fn remote_colors(&self) -> Option<[[u8; 3]; 2]> {
+        if self.mode != Mode::Active || self.media.session.is_none() {
+            return None;
+        }
+        let has_cover = self
+            .current
+            .as_ref()
+            .and_then(|t| t.thumb_key)
+            .is_some_and(|k| self.thumbs.contains_key(&k));
+        if self.settings.frame.color_mode == ColorMode::Cover
+            && !has_cover
+            && self.track_changed_at.elapsed() < COVER_COLOR_WAIT
+        {
+            return crate::remote::read(&self.remote_state).colors;
+        }
+        let palette = self.target_palette();
+        let rgb = |c: &Oklab| {
+            let c = c.to_linear();
+            [c.r, c.g, c.b].map(|x| (linear_to_srgb(x).clamp(0.0, 1.0) * 255.0).round() as u8)
+        };
+        let main = palette.colors.first()?;
+        Some([rgb(main), rgb(palette.colors.get(1).unwrap_or(main))])
+    }
+
     /// What the remotes report; written only when something changed.
     fn fill_remote_state(&mut self) {
         let t = |k: &str| self.i18n.t(k).to_string();
@@ -2276,6 +2307,7 @@ impl App {
             auto: self.settings.auto.enabled,
             title: track.map_or(String::new(), |c| c.title.clone()),
             artist: track.map_or(String::new(), |c| c.artist.clone()),
+            colors: self.remote_colors(),
             style_names: LyricsStyle::ALL
                 .iter()
                 .map(|s| t(style_label_key(*s)))
@@ -2352,6 +2384,8 @@ impl App {
             name_style: self.i18n.t("remote.style").to_string(),
             name_show: self.i18n.t("remote.show").to_string(),
             name_auto: self.i18n.t("remote.auto").to_string(),
+            name_color_main: self.i18n.t("remote.color_main").to_string(),
+            name_color_second: self.i18n.t("remote.color_second").to_string(),
         };
         // The state must be filled before the first announce.
         self.fill_remote_state();

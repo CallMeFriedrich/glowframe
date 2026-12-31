@@ -134,4 +134,6 @@ settings_failed = "Das Fenster braucht OpenGL 2.0 (Grafiktreiber). Die Einstellu
 show = "Show"
 auto = "Automodus"
 style = "Lyrics-Stil"
+color_main = "Hauptfarbe"
+color_second = "Nebenfarbe"
 nothing = "Gerade läuft nichts"

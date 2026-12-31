@@ -50,7 +50,8 @@ beat, with a player view, a large cover view and line-synced lyrics.
 - **Remote control:** switch the lyrics style, start/stop the show and the
   auto mode from your phone (a small page in your Wi-Fi, opened via a QR code
   in the settings) or from Home Assistant (MQTT with auto-discovery). Both are
-  off by default.
+  off by default. Home Assistant also gets the main and secondary color of the
+  frame as sensors, e.g. to match your lamps (attribute `lamp_rgb_color`).
 - **Updates and autostart:** check for and install new versions from the
   settings (also checked quietly at startup); optional start with Windows.
 - **Cover view:** after a few seconds without mouse movement the cover is shown

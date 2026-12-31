@@ -134,4 +134,6 @@ settings_failed = "The window needs OpenGL 2.0 (graphics driver). The settings a
 show = "Show"
 auto = "Auto mode"
 style = "Lyrics style"
+color_main = "Main color"
+color_second = "Secondary color"
 nothing = "Nothing is playing"

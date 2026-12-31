@@ -1,6 +1,7 @@
 //! Home Assistant via MQTT (SPEC §6.6): a minimal MQTT 3.1.1 client
 //! (QoS 0, keepalive, last will, reconnect) that announces Glowframe with
-//! MQTT discovery as a device with a style select and two switches.
+//! MQTT discovery as a device with a style select, two switches and two
+//! color sensors.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -9,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{RemoteCommand, RemoteState, SharedState, read, style_index};
+use super::{RemoteCommand, RemoteState, SharedState, lamp_color, read, style_index};
 use crate::settings::model::LyricsStyle;
 
 const KEEPALIVE: u16 = 60;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const DISCOVERY: &str = "homeassistant";
+/// Topics of the main and secondary color.
+const COLOR_KEYS: [&str; 2] = ["color_main", "color_second"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MqttStatus {
@@ -35,6 +38,8 @@ pub struct MqttConfig {
     pub name_style: String,
     pub name_show: String,
     pub name_auto: String,
+    pub name_color_main: String,
+    pub name_color_second: String,
 }
 
 pub struct MqttClient {
@@ -270,10 +275,29 @@ fn publish_state(stream: &mut TcpStream, b: &str, s: &RemoteState) -> Result<(),
     write(
         stream,
         &publish_packet(&format!("{b}/auto"), on(s.auto), true),
-    )
+    )?;
+    for (i, key) in COLOR_KEYS.iter().enumerate() {
+        let payload = color_payload(s.colors.map(|c| c[i]));
+        write(
+            stream,
+            &publish_packet(&format!("{b}/{key}"), payload.as_bytes(), true),
+        )?;
+    }
+    Ok(())
 }
 
-/// MQTT discovery: one select and two switches on one device.
+/// JSON of a color sensor: the state (`hex`) and its attributes. `null`
+/// makes the sensor "unknown" in Home Assistant.
+fn color_payload(color: Option<[u8; 3]>) -> String {
+    serde_json::json!({
+        "hex": color.map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}")),
+        "rgb_color": color,
+        "lamp_rgb_color": color.map(lamp_color),
+    })
+    .to_string()
+}
+
+/// MQTT discovery: one select, two switches and two sensors on one device.
 fn announce(stream: &mut TcpStream, cfg: &MqttConfig, s: &RemoteState) -> Result<(), String> {
     for (topic, payload) in discovery(cfg, &s.style_names) {
         write(stream, &publish_packet(&topic, payload.as_bytes(), true))?;
@@ -308,6 +332,26 @@ pub fn discovery(cfg: &MqttConfig, style_names: &[String]) -> Vec<(String, Strin
     style["options"] = serde_json::json!(style_names);
     let show = common("show", &cfg.name_show, "mdi:television-play");
     let auto = common("auto", &cfg.name_auto, "mdi:shuffle-variant");
+    let sensor = |key: &str, name: &str| {
+        let payload = serde_json::json!({
+            "name": name,
+            "unique_id": format!("glowframe_{id}_{key}"),
+            // Older Home Assistant versions read `object_id`, newer ones
+            // `default_entity_id`.
+            "object_id": format!("glowframe_{key}"),
+            "default_entity_id": format!("sensor.glowframe_{key}"),
+            "icon": "mdi:palette",
+            "state_topic": format!("{b}/{key}"),
+            "value_template": "{{ value_json.hex }}",
+            "json_attributes_topic": format!("{b}/{key}"),
+            "availability_topic": format!("{b}/availability"),
+            "device": device,
+        });
+        (
+            format!("{DISCOVERY}/sensor/glowframe_{id}/{key}/config"),
+            payload.to_string(),
+        )
+    };
     vec![
         (
             format!("{DISCOVERY}/select/glowframe_{id}/style/config"),
@@ -321,6 +365,8 @@ pub fn discovery(cfg: &MqttConfig, style_names: &[String]) -> Vec<(String, Strin
             format!("{DISCOVERY}/switch/glowframe_{id}/auto/config"),
             auto.to_string(),
         ),
+        sensor(COLOR_KEYS[0], &cfg.name_color_main),
+        sensor(COLOR_KEYS[1], &cfg.name_color_second),
     ]
 }
 
@@ -473,6 +519,8 @@ mod tests {
             name_style: "Lyrics style".into(),
             name_show: "Show".into(),
             name_auto: "Auto mode".into(),
+            name_color_main: "Main color".into(),
+            name_color_second: "Secondary color".into(),
         }
     }
 
@@ -554,12 +602,30 @@ mod tests {
     fn discovery_payloads() {
         let names: Vec<String> = ["A", "B"].map(String::from).to_vec();
         let d = discovery(&cfg(), &names);
-        assert_eq!(d.len(), 3);
+        assert_eq!(d.len(), 5);
         assert_eq!(d[0].0, "homeassistant/select/glowframe_abcd/style/config");
         let v: serde_json::Value = serde_json::from_str(&d[0].1).unwrap();
         assert_eq!(v["options"][1], "B");
         assert_eq!(v["command_topic"], "glowframe/abcd/style/set");
         assert_eq!(v["device"]["identifiers"][0], "glowframe_abcd");
+        assert_eq!(
+            d[3].0,
+            "homeassistant/sensor/glowframe_abcd/color_main/config"
+        );
+        let v: serde_json::Value = serde_json::from_str(&d[3].1).unwrap();
+        assert_eq!(v["state_topic"], "glowframe/abcd/color_main");
+        assert!(v.get("command_topic").is_none());
+    }
+
+    #[test]
+    fn color_payloads() {
+        let v: serde_json::Value =
+            serde_json::from_str(&color_payload(Some([255, 0, 10]))).unwrap();
+        assert_eq!(v["hex"], "#FF000A");
+        assert_eq!(v["rgb_color"], serde_json::json!([255, 0, 10]));
+        assert_eq!(v["lamp_rgb_color"][0], 255);
+        let v: serde_json::Value = serde_json::from_str(&color_payload(None)).unwrap();
+        assert!(v["hex"].is_null() && v["lamp_rgb_color"].is_null());
     }
 
     /// End to end against a fake broker: connect, discovery and state are
@@ -609,6 +675,7 @@ mod tests {
         let state: SharedState = Arc::new(Mutex::new(RemoteState {
             style: LyricsStyle::Classic,
             show: true,
+            colors: Some([[255, 0, 0], [0, 0, 255]]),
             style_names: ["A", "B", "C", "D", "E", "F"].map(String::from).to_vec(),
             ..Default::default()
         }));
@@ -635,6 +702,10 @@ mod tests {
         assert!(seen.contains(&"glowframe/abcd/availability=online".to_string()));
         assert!(seen.contains(&"glowframe/abcd/style=A".to_string()));
         assert!(seen.contains(&"glowframe/abcd/show=ON".to_string()));
+        assert!(
+            seen.iter()
+                .any(|m| m.starts_with("glowframe/abcd/color_second=") && m.contains("#0000FF"))
+        );
         drop(client);
         let _ = broker.join();
     }

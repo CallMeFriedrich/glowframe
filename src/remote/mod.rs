@@ -27,6 +27,9 @@ pub struct RemoteState {
     pub auto: bool,
     pub title: String,
     pub artist: String,
+    /// Main and secondary frame color (sRGB); `None` while the show is off
+    /// or nothing is playing.
+    pub colors: Option<[[u8; 3]; 2]>,
     /// Localized style names in key order (1-6).
     pub style_names: Vec<String>,
     /// Localized labels of the phone page.
@@ -54,6 +57,23 @@ pub fn style_index(style: LyricsStyle) -> usize {
         .unwrap_or(0)
 }
 
+/// The color adapted for LED lamps: full brightness and more saturation, as
+/// dark or pale colors look almost white on a lamp. Grays become white
+/// instead of picking up a random tint.
+pub fn lamp_color(rgb: [u8; 3]) -> [u8; 3] {
+    let c = rgb.map(|x| f32::from(x) / 255.0);
+    let max = c[0].max(c[1]).max(c[2]);
+    let chroma = max - c[0].min(c[1]).min(c[2]);
+    if max <= 0.0 || chroma <= 0.0 {
+        return [255; 3];
+    }
+    let sat = chroma / max;
+    let t = ((chroma - 0.02) / 0.08).clamp(0.0, 1.0);
+    let new_sat = sat.sqrt() * t * t * (3.0 - 2.0 * t);
+    // Position of each channel between the largest (0) and smallest (1).
+    c.map(|x| ((1.0 - (max - x) / chroma * new_sat) * 255.0).round() as u8)
+}
+
 /// IPv4 address of this PC in the local network. A UDP "connect" only
 /// picks the route; no packet is sent.
 pub fn local_ip() -> Option<std::net::Ipv4Addr> {
@@ -62,5 +82,24 @@ pub fn local_ip() -> Option<std::net::Ipv4Addr> {
     match sock.local_addr().ok()?.ip() {
         std::net::IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lamp_color;
+
+    #[test]
+    fn lamp_colors() {
+        // Pure colors stay, grays and black become white.
+        assert_eq!(lamp_color([255, 0, 0]), [255, 0, 0]);
+        assert_eq!(lamp_color([90, 90, 90]), [255; 3]);
+        assert_eq!(lamp_color([0, 0, 0]), [255; 3]);
+        // Nearly black: no strong tint from noise.
+        assert_eq!(lamp_color([5, 4, 8]), [255; 3]);
+        // A dark brown turns into a bright, more saturated orange.
+        let [r, g, b] = lamp_color([90, 60, 45]);
+        assert_eq!(r, 255);
+        assert!(r > g && g > b && b < 90, "{r} {g} {b}");
     }
 }
